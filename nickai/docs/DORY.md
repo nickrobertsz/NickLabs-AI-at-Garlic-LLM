@@ -94,7 +94,7 @@ Every middle and output layer also has a rank-256 adapter, a scale and shift aft
 The 4-bit cache follows the TurboQuant method: each vector is rotated so that its values are spread evenly, then stored as 16 levels and one scale.
 Its three GPU programs were **written by Dory itself**. One passed as Dory wrote it, on its third try; the other two needed corrections by hand.
 
-Reading a very long text for the first time is slow: about 1.5 hours for 120,000 tokens. Later questions about the same text take about 4 seconds.
+Reading a very long text for the first time is slow: about 1.5 hours for 120,000 tokens and 6.2 hours for 260,000. Later questions about the same text take 4 to 7 seconds.
 
 ## How it was made to work
 

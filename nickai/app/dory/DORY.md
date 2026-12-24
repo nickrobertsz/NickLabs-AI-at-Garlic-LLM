@@ -40,6 +40,7 @@ Test: ten six-digit codes hidden in documentation text at depths from 5 to 95 pe
 | 8-bit | 175,768 | 10 of 10 | 168.8 min | 4.8 s | 8.5 |
 | 4-bit | 3,746 | 10 of 10 | 58 s | 1.5 s | 30.8 |
 | 4-bit | 119,767 | 10 of 10 | 93.6 min | 4.0 s | 10.4 |
+| 4-bit | 260,768 | 10 of 10 | 373.0 min | 7.0 s | 5.7 |
 
-The 4-bit cache agrees with the reference on the PC (KL 0.0039 at K1, 0.0063 at K2). The run at its full length has not finished yet.
+The 4-bit cache agrees with the reference on the PC (KL 0.0039 at K1, 0.0063 at K2).
 Each row is one run. Finding a code shows that the text is reachable at that length; it does not measure reasoning over the whole text.
