@@ -47,6 +47,42 @@ The correction vectors depend only on the loop and the number of loops. There ar
 * **Follow-up questions.** A recurrent state cannot be wound back. The app keeps copies of it after the system text and after the last turn, so a follow-up reads only the new text.
 * **Changing the model** restarts the app, because the engine's GPU memory is only given back when the process ends. The app does this by itself.
 
+## Technical details
+
+**Shape.** Hidden size 3072, MLP 12288, vocabulary 131,072. 52 layers: 14 input, 24 middle, 14 output.
+
+**GDP layer.** One matrix gives 14,720 values per token: three values `v` (96 heads x 32), three keys `k` (8 heads x 64), a query `q`, an output gate `z`, three write gates `b` and one decay input `a`. `v`, `k` and `q` pass a causal convolution of width 4 and SiLU. Keys and the query are normalised to length 1. Then, for each value head with its state `S` (64 x 32):
+
+```
+S  = S * exp(-exp(A_log) * softplus(a + dt))            once per token
+S += k_j ((v_j - S^T k_j) * sigmoid(b_j))^T             for j = 1, 2, 3
+o  = S^T q / 8 * silu(z)
+```
+
+On the GPU this is one dispatch of 96 groups with 64 threads. Each thread holds 32 state values in registers. The dot products are summed through the group's local memory. A second kernel applies the RMS norm per key head.
+
+**Loop.** With `h_in` from the input block, loop `k` of `K`:
+
+```
+li    = state + h_in
+x     = li                                                        first loop
+x     = rmsnorm(li) * scale(k,K) + shift(k,K) + h_in * mix(k,K)   later loops
+x     = middle layers(x)
+state = state + sigmoid(W li + bias) * rate(k,K) * (x - state)
+```
+
+Every middle and output layer also has a rank-256 adapter, a scale and shift after its norm, and a gate on its output, all selected by `(k, K)`.
+
+**State.** A recurrent layer in the middle block has separate state and convolution history for each loop: 768 + 132 KiB. With 2 loops that is 34 states, about 30 MiB.
+
+**Weights (`q4i`).** 4-bit integers with one 16-bit float scale per 32 weights, interleaved over 64 rows so that one GPU wave reads 64 rows at once.
+
+**Attention.** The cache is cut into blocks of 64 positions. One group per block and key/value head computes a partial softmax and weighted sum. A second kernel combines the blocks using each block's maximum and sum. That is how a context of any length fits in the group's 32 KiB of local memory.
+
+**Submission.** The engine reserves one area of direct memory that CPU and GPU both see. For each batch of up to 32 tokens it writes the dispatches into a command buffer and submits it with `sceGnmSubmitCommandBuffers`. This part is Garlic's.
+
+**Precision.** Mean KL divergence from the unquantised model on held-out text at 2 loops: 0.084 with plain 4-bit rounding, 0.046 with GPTQ.
+
 ## Memory and context length
 
 | Attention cache | Bytes per token | Longest context |
