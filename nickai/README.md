@@ -41,6 +41,7 @@ Nothing asks you for keys on your own network.
 | run a campaign with several agents per console | [docs/AGENTS.md](docs/AGENTS.md) |
 | know how Windows works (not tested by the author) | [docs/WINDOWS.md](docs/WINDOWS.md) |
 | understand model size limits, the 27B question and splitting a model over consoles | [docs/LARGE-MODELS.md](docs/LARGE-MODELS.md) |
+| know how NVIDIA's Dory 2.0 runs on the PS4 | [docs/DORY.md](docs/DORY.md) |
 | something is wrong | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) (and the **support bundle** on the Logs page) |
 | see how it fits together / build the console app from source | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUILDING.md](docs/BUILDING.md) |
 

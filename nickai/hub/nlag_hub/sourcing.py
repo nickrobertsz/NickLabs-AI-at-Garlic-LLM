@@ -77,18 +77,22 @@ def list_ollama_local():
                 continue
             info = _gguf_info(blob)
             arch = info[0] if info else ''
-            supported = arch == 'qwen35'
-            reason = '' if supported else (f'architecture {arch!r} is not supported: the Garlic engine runs Qwen3.5 models' if arch else 'not a readable GGUF file')
+            supported = arch in ('qwen35', 'qwen2', 'qwen3', 'llama')
+            reason = '' if supported else (f'architecture {arch!r} is not supported' if arch else 'not a readable GGUF file')
             est = 0
             if supported:
                 try:   # does it fit in one console's GPU memory?
-                    from .convert import qwen35, sources
+                    from .convert import dense, qwen35, sources
                     gcfg = sources.GGUFSource(blob).cfg
-                    ok, est = qwen35.fits(gcfg)
-                    if est > qwen35.GPU_WEIGHT_BUDGET:
-                        supported, reason = False, f'needs about {est / 1e9:.1f} GB of weights; one console holds about {qwen35.GPU_WEIGHT_BUDGET / 1e9:.1f} GB (splitting a model over several consoles is not implemented yet)'
-                    elif qwen35.shape_problem(gcfg):
-                        supported, reason = False, qwen35.shape_problem(gcfg)
+                    if arch in dense.ARCH:
+                        est = dense.check_fit(gcfg, pipeline=True)
+                    else:
+                        supported, est = qwen35.fits(gcfg)
+                        if est > qwen35.GPU_WEIGHT_BUDGET:
+                            count = (est + qwen35.GPU_WEIGHT_BUDGET - 1) // qwen35.GPU_WEIGHT_BUDGET
+                            reason = f'{est / 1e9:.1f} GB of weights requires at least {count} consoles in a pipeline'
+                        else:
+                            reason = qwen35.shape_problem(gcfg)
                 except Exception as exc:  # noqa: BLE001 - a store may contain anything
                     supported, reason = False, f'cannot read the model: {type(exc).__name__}: {exc}'
             out.append({'ref': ref, 'blob': str(blob), 'bytes': blob.stat().st_size, 'arch': arch, 'size_label': info[1] if info else '', 'supported': supported, 'reason': reason, 'digest': digest, 'est_bytes': est})
@@ -209,7 +213,7 @@ def pull_hf(repo, dest_dir, progress=None, cancelled=lambda: False, log=lambda m
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise SourceError(f'HuggingFace: {exc}')
     files = {s['rfilename']: s for s in info.get('siblings', []) if isinstance(s, dict) and isinstance(s.get('rfilename'), str)}
-    want = [f for f in files if f in ('config.json', 'model.safetensors.index.json', 'LICENSE') or re.fullmatch(r'model[\w.-]*\.safetensors', f)]
+    want = [f for f in files if f in ('config.json', 'model.safetensors.index.json', 'tokenizer.json', 'tokenizer_config.json', 'generation_config.json', 'LICENSE') or re.fullmatch(r'model[\w.-]*\.safetensors', f)]
     if 'config.json' not in want or not any(f.endswith('.safetensors') for f in want):
         raise SourceError(f'{repo} has no safetensors weights')
     total = sum(int(files[f].get('size') or 0) for f in want)

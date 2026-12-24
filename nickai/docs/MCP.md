@@ -18,11 +18,13 @@ It uses only the Python standard library.
 | Tool | Direction | Purpose |
 |---|---|---|
 | `fleet_status` | forward | List the consoles/models the hub can route to. |
-| `fleet_chat` | forward | Inference on a console (`console`, `prompt`, `system?`, `pathway`, `model?`, `max_tokens?`). |
+| `fleet_chat` | forward | Inference on a console (`console`, `prompt`, `system?`, `skills?`, `pathway`, `model?`, `max_tokens?`). |
 | `read_file` | reverse | Read a file under an allow-listed root. |
 | `search` | reverse | Regex-search files under an allow-listed root. |
 | `ledger_append` | reverse | Append a record to the shared JSONL ledger. |
 | `ledger_query` | reverse | Read recent ledger records, optionally filtered. |
+| `skills_list` | reverse | Installed [skills](SKILLS.md), or only those that fit a `task`. |
+| `skill_load` | reverse | The instructions of one skill, or one of its reference files. Scripts are returned as text, never run. |
 
 ## Configuration (environment)
 

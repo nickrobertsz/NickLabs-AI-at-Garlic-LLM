@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Draws and checks the dashboard on a PC: dash_host PACK check PART | dash_host PACK png OUT_DIR
+#include "ndash.hpp"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#include "stb/stb_image_write.h"
+#pragma clang diagnostic pop
+#include <cstdio>
+#include <functional>
+#include <set>
+static int bad = 0;
+#define FAIL(...) do { if (++bad <= 6) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static std::vector<std::pair<std::string, Dash>> scenes() {
+    std::vector<std::pair<std::string, Dash>> v; Dash d;
+    d.now = 83; d.build = "c10-dash1"; d.version = "0.9.0"; d.address = "192.168.1.20:11434"; d.free_ram_mib = 379; d.gpu_total_mib = 4608; v.push_back({"empty", d});
+    d.model = "dory2-4b-garlic"; d.context = 176512; d.loops = 2; d.gpu_mib = 4448; d.soc_c = 64; d.cpu_c = 58; d.requests = 1234; d.tokens_in = 265911; d.tokens_out = 48213; d.now = 11237; d.phase_s = 62;
+    d.log = {"23:41:02 INFO model ready: dory2-4b-garlic ctx_limit=176512 gpu_reserved_mib=4448 load_s=72.08 flex_free_mib=379", "23:41:09 INFO request 12 done", "23:41:30 WARN http: client closed the connection"}; v.push_back({"idle", d});
+    for (int i = 0; i < 120; i++) d.speeds.push_back(i < 30 ? 0 : i < 60 ? 71 + 9 * std::sin(i * .4f) : 30 + 2 * std::sin(i * .7f));
+    d.phase = 1; d.prompt = 120704; d.cached = 4096; d.read = 40352; d.phase_s = 754; d.request_s = 754; d.speed = 58.4; d.context_used = 40352; d.active = 1; d.queued = 2; d.agent = "claude"; v.push_back({"reading", d});
+    d.phase = 2; d.read = d.prompt; d.written = d.thought = 812; d.phase_s = 27; d.request_s = 5122; d.speed = 30.2; d.context_used = 121516; v.push_back({"thinking", d});
+    d.phase = 3; d.written = 2317; d.thought = 2048; d.phase_s = 9; d.speed = 31.7; d.context_used = 123021; v.push_back({"writing", d});
+    d.phase = 0; d.speed = 0; d.errors = 3; d.problem = "The graphics chip stopped answering: GPU command did not complete within 30 seconds, at token 4120 of the prompt"; d.log.assign(8, "23:59:59 ERROR a very long line that must be cut before it leaves the panel on the right side of the screen, whatever happens"); v.push_back({"problem", d});
+    return v;
+}
+static bool any(const std::vector<std::string>& v, const std::string& s) { for (auto& x : v) if (x.find(s) != std::string::npos) return true; return false; }
+static std::string join(const std::vector<std::string>& v) { std::string r; for (auto& x : v) r += (r.empty() ? "" : " | ") + x; return r; }
+static Art art; static Canvas canvas(1920, 1080);
+// draws one panel on a clean picture; everything outside its box must stay as it was
+static std::vector<std::string> panel(const char* scene, int x, int y, int w, int h, const std::function<void()>& f, int min_px = 2000) {
+    std::vector<std::string> said; std::fill(canvas.px.begin(), canvas.px.end(), 0xFF010203u); canvas.said = &said; f(); canvas.said = nullptr; int in = 0, out = 0, ox = 0, oy = 0;
+    for (int j = 0; j < 1080; j++) for (int i = 0; i < 1920; i++) if (canvas.px[size_t(j) * 1920 + i] != 0xFF010203u) { if (i >= x && i < x + w && j >= y && j < y + h) in++; else { if (!out++) { ox = i; oy = j; } } }
+    if (out) FAIL("scene %s: %d pixels drawn outside the box x=%d y=%d w=%d h=%d, the first at (%d, %d)", scene, out, x, y, w, h, ox, oy);
+    if (in < min_px) FAIL("scene %s: almost nothing was drawn (%d pixels)", scene, in);
+    return said;
+}
+#define NEED(s) do { if (!any(t, s)) FAIL("scene %s: the text \"%s\" is missing. Drawn: %s", n.c_str(), std::string(s).c_str(), join(t).substr(0, 300).c_str()); } while (0)
+#define NOT(s) do { if (any(t, s)) FAIL("scene %s: the text \"%s\" must not appear. Drawn: %s", n.c_str(), std::string(s).c_str(), join(t).substr(0, 300).c_str()); } while (0)
+static void eq(const char* call, const std::string& a, const std::string& b) { if (a != b) FAIL("%s returned \"%s\", expected \"%s\"", call, a.c_str(), b.c_str()); }
+static void check(const std::string& p) {
+    if (p == "text") {
+        eq("number(0)", number(0), "0"); eq("number(999)", number(999), "999"); eq("number(1000)", number(1000), "1,000"); eq("number(176512)", number(176512), "176,512"); eq("number(1002003)", number(1002003), "1,002,003");
+        eq("duration(0)", duration(0), "0 s"); eq("duration(7.9)", duration(7.9), "7 s"); eq("duration(59.99)", duration(59.99), "59 s"); eq("duration(65)", duration(65), "1 min 05 s"); eq("duration(3599)", duration(3599), "59 min 59 s"); eq("duration(3600)", duration(3600), "1 h 00 min"); eq("duration(11237)", duration(11237), "3 h 07 min"); eq("duration(90061)", duration(90061), "1 d 1 h"); eq("duration(-3)", duration(-3), "0 s");
+    }
+    if (p == "phrases") {
+        std::vector<std::string> all; for (int i = 0; i < 40; i++) all.push_back("P" + std::to_string(i)); std::string first[2];
+        for (int run = 0; run < 2; run++) {
+            Phrases f; f.set(all, 77 + run); eq("current() while not thinking", f.current(1, false), ""); std::vector<std::string> seen; double since = 0;
+            for (double t = 10; t < 10 + 40 * 5 * 3; t += .1) { std::string s = f.current(t, true); if (s.empty()) { FAIL("current() returned an empty text while thinking"); return; }
+                if (seen.empty() || seen.back() != s) { if (seen.size() > 1 && (t - since < 2.8 || t - since > 5.3)) { FAIL("a phrase stayed %.1f s, wanted 3 to 5", t - since); return; } seen.push_back(s); since = t; } else if (t - since > 5.3) { FAIL("the same phrase stayed longer than 5 s (or came twice in a row)"); return; } }
+            for (size_t r = 0; r + 40 <= seen.size(); r += 40) { std::set<std::string> u(seen.begin() + r, seen.begin() + r + 40); if (u.size() != 40) FAIL("in round %zu only %zu different phrases were shown before one repeated, wanted all 40", r / 40, u.size()); }
+            bool same = seen.size() >= 40; for (int i = 0; same && i < 40; i++) same = seen[i] == all[i]; if (same) FAIL("the phrases come in the order of the list: they are not shuffled"); if (seen.size() > 2) first[run] = seen[0] + seen[1] + seen[2];
+            eq("current() after thinking ended", f.current(900, false), "");
+        }
+        if (first[0] == first[1]) FAIL("two different seeds give the same order"); Phrases e; e.set({}, 1); eq("current() with an empty list", e.current(5, true), ""); Phrases o; o.set({"only"}, 1); eq("current() with one phrase", o.current(5, true), "only"); eq("current() with one phrase, later", o.current(50, true), "only");
+    }
+    for (auto& [n, d] : scenes()) {
+        const char* c = n.c_str(); (void)c;
+        if (p == "header") { auto t = panel(c, 40, 28, 1840, 84, [&] { draw_header(canvas, d, 40, 28, 1840, 84); }); NEED("NickLabs AI"); NEED(d.address); NEED(d.build); NEED(duration(d.now)); if (d.model.empty()) NEED("No model loaded"); else NEED(d.model); if (d.soc_c) NEED("64"); else NOT("0 °C"); }
+        if (p == "activity") {
+            const std::string ph = d.phase == 2 ? "Sautéing..." : ""; auto t = panel(c, 40, 136, 1360, 300, [&] { draw_activity(canvas, d, ph, 40, 136, 1360, 300); });
+            if (!d.problem.empty()) { NEED("Problem"); NEED("The graphics chip"); } else if (d.model.empty()) NEED("No model loaded"); else NEED(d.phase == 0 ? "Ready" : d.phase == 1 ? "Reading" : d.phase == 2 ? "Thinking" : "Writing");
+            if (d.phase == 1) { NEED("40,352"); NEED("120,704"); NEED("33%"); } if (d.phase == 2) { NEED("Sautéing..."); NEED("812"); NEED("27 s"); } if (d.phase == 3) NEED("2,317"); if (d.phase != 0) NEED(duration(d.phase_s)); if (d.phase != 1) NOT("%"); }
+        if (p == "numbers") { auto t = panel(c, 40, 460, 1360, 210, [&] { draw_numbers(canvas, d, 40, 460, 1360, 210); }); NEED("Context"); NEED("Graphics memory"); NEED("Requests"); NEED("Tokens"); NEED(number((unsigned long long)d.requests)); NEED(number(d.tokens_out)); if (d.context) { NEED("176,512"); NEED("4,448"); NEED(number((unsigned long long)d.context_used)); } for (auto& x : t) if (x.find("nan") != x.npos || x.find("inf") != x.npos || x.find("000000") != x.npos) FAIL("scene %s: strange number \"%s\"", c, x.c_str()); if (d.errors) NEED("3"); }
+        if (p == "speed") { std::vector<uint32_t> empty; auto t = panel(c, 40, 694, 670, 346, [&] { draw_speed(canvas, d, 40, 694, 670, 346); }); NEED("Speed"); if (d.speed > 0) { char b[16]; snprintf(b, sizeof b, "%.1f", d.speed); NEED(b); NEED("tokens/s"); }
+            if (d.phase == 2) { auto now = canvas.px; Dash z = d; z.speeds.assign(120, 0); panel(c, 40, 694, 670, 346, [&] { draw_speed(canvas, z, 40, 694, 670, 346); }); int df = 0; for (size_t i = 0; i < now.size(); i++) df += now[i] != canvas.px[i]; if (df < 800) FAIL("scene %s: the curve hardly changes with the values of d.speeds (%d pixels)", c, df); } }
+        if (p == "log") { auto t = panel(c, 730, 694, 670, 346, [&] { draw_log(canvas, d, 730, 694, 670, 346); }); NEED("Log"); if (!d.log.empty()) { NEED(d.log.back().substr(0, 14)); if (n == "idle") NEED("23:41:09 INFO"); } else NEED("Nothing yet"); }
+        if (p == "mood") { int m = mood(d), w = !d.problem.empty() ? 3 : d.phase == 3 ? 1 : 0; if (n == "reading") w = 0; if (m != w) FAIL("scene %s: mood is %d, expected %d", c, m, w); if (n == "writing") { Dash h = d; h.soc_c = 88; if (mood(h) != 2) FAIL("chip at 88 degrees: mood is %d, expected 2", mood(h)); h.problem = "x"; if (mood(h) != 3) FAIL("a problem must win over heat: mood is %d, expected 3", mood(h)); } }
+    }
+}
+int main(int argc, char** argv) {
+    if (argc < 4) return 2;
+    FILE* f = fopen(argv[1], "rb"); if (!f) return 2; std::vector<uint8_t> b(8u << 20); b.resize(fread(b.data(), 1, b.size(), f)); fclose(f); Pack pack{b.data(), b.size()}; art.load(pack, canvas);
+    if (!canvas.regular.ok || !canvas.bold.ok || !art.back.w || !art.face[3][15].w || !art.blink[0].w) { printf("the pack is incomplete\n"); return 2; }
+    if (std::string(argv[2]) == "check") { check(argv[3]); printf(bad ? "%d problems\n" : "PASS %d\n", bad); return bad ? 1 : 0; }
+    for (auto& [n, d] : scenes()) { draw_dashboard(canvas, d, art); std::vector<uint8_t> o(1920 * 1080 * 3); for (size_t i = 0; i < canvas.px.size(); i++) { o[i * 3] = canvas.px[i] >> 16; o[i * 3 + 1] = canvas.px[i] >> 8; o[i * 3 + 2] = canvas.px[i]; } stbi_write_png((std::string(argv[3]) + "/" + n + ".png").c_str(), 1920, 1080, 3, o.data(), 1920 * 3); }
+}

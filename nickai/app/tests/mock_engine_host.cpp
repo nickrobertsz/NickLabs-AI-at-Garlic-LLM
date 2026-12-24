@@ -16,8 +16,12 @@ static std::vector<int> g_run_pos0; static std::vector<std::vector<uint32_t>> g_
 static const int PATTERN[] = {0, 1, 2, 0, 3};          // accepted draft tokens per speculative step
 static uint32_t eos_id = 248046;                        // replaced by the engine field after load
 static uint32_t script_next() { auto& s = g_forced ? g_answer : g_script; return g_cur < s.size() ? s[g_cur++] : eos_id; }
-int eng_margin_mb = 0;
+int eng_tail_mb = 0, eng_margin_mb = 0; int eng_ctx_blocks = 2; const char* eng_kernels_name = "kernels.bin";   // C08 globals
+int eng_kv_flex = 0; char eng_kv_flex_status[192] = "off";   // KVFLEX experiment
 extern "C" {
+int engine_stage_init(Engine*, const char*, uint32_t, uint32_t, ProgressFn, void*) { return -1; }
+int engine_stage_init_packed(Engine*, const char*, uint32_t, uint32_t, uint64_t) { return -1; }
+int engine_stage_run(Engine*, const uint32_t*, const float*, float*, uint32_t, uint32_t, float, uint32_t, uint32_t*) { return -1; }
 int engine_init(Engine* e, const char*, ProgressFn, void*) {
     *e = Engine{}; e->mem = (uint8_t*)calloc(1, 8 << 20); e->mem_size = 8 << 20; e->next = 4096; e->ctx_limit = e->max_seq = 16384;
     e->eos = 248046; e->eos2 = 248044; e->im_start = 248045; e->im_end = 248046; eos_id = e->eos; return 0;
@@ -42,6 +46,9 @@ int engine_spec_step(Engine*, uint32_t, int pos, float, uint32_t, int max_new, u
 int spec_init(Engine*, const char*) { return 0; }
 int spec_load(Engine*, uint64_t, uint64_t, int) { return 0; }
 int spec_active(const Engine*) { return 1; }
+int engine_loops(Engine*, int) { return 0; }
+uint64_t engine_state_size(const Engine*) { return sizeof g_pos; }   // the whole state of the mock is its position
+void engine_state_host(Engine*, uint8_t* p, int save) { if (save) memcpy(p, &g_pos, sizeof g_pos); else memcpy(&g_pos, p, sizeof g_pos); }
 void spec_stats_reset(void) {}
 }
 // ---- helpers -----------------------------------------------------------------------------------------------------------
@@ -61,7 +68,7 @@ static Out run(const std::vector<Turn>* chat, const std::string* raw, GenOpts o,
 int main(int argc, char** argv) {
     assert(argc == 4);
     std::string bundle = argv[1], scratch = argv[3];
-    NativeConfig cfg; cfg.model_dirs = {bundle}; cfg.data_dir = scratch; cfg.log_file = "";
+    NativeConfig cfg; cfg.model_dirs = {bundle}; cfg.data_dir = scratch; cfg.log_file = ""; cfg.state_copies = 0;   // whole prompts in one batch here; test_app.py covers the copies
     GarlicDeps d; d.cfg = &cfg; d.trusted = Json::parse(nassets::read_file(argv[2], 65536)); d.log = [](const std::string&, const std::string&) {}; d.relaunch = [](std::string&) { return true; };
     be = make_garlic_backend(d); auto ms = be->discover(); assert(ms.size() == 1);
     write_file_atomic(scratch + "/verified.json", Json{{ms[0].digest, {{"size", ms[0].size}}}}.dump());   // skip hashing 4.6 GB on the host

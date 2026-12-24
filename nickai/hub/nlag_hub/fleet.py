@@ -1,12 +1,4 @@
-"""The fleet: live state of every registered console, the per-console agent scheduler, model routing and the streaming proxy.
-
-Rules (the point of the hub):
-* Consoles run in parallel; ONE request at a time per console (a console's GPU speaks for one agent at a time).
-* Requests waiting for a console are admitted round-robin across agents (the agent served longest ago goes first; FIFO within an agent), so a chatty
-  agent cannot starve the others.
-* Several agents may share a model: they simply queue on the console that has it. With several consoles serving the same model, an agent is pinned
-  (sticky) to one console so that console's prompt cache stays warm, and new agents go to the least busy one.
-* No console is special: everything is derived from the registry."""
+"""Console health, model lifecycle and streaming proxy for the cluster scheduler."""
 import asyncio
 import collections
 import json
@@ -16,13 +8,8 @@ import time
 import aiohttp
 from aiohttp import web
 
-from . import protocol
-
-
-class NoRoute(Exception):
-    def __init__(self, message, status=409):
-        super().__init__(message)
-        self.status = status
+from . import core, protocol
+from .cluster import Cluster, NoRoute
 
 
 class ConsoleGate:
@@ -89,6 +76,11 @@ class Node:
         self.cfg = cfg
         self.online = False
         self.status = None
+        self.announcement = {}
+        self.cache_inventory = None
+        self.rtt_ms = 10.0
+        self.beacon_at = 0.0
+        self.fenced = False
         self.tags = []
         self.tags_at = 0.0
         self.error = ''
@@ -109,6 +101,26 @@ class Node:
     def loaded(self):
         return (self.status or {}).get('loaded') or ''
 
+    @property
+    def healthy(self):
+        return self.online and not self.fenced
+
+    @property
+    def role(self):
+        return (self.status or {}).get('role', self.announcement.get('role', 'single'))
+
+    @property
+    def arena(self):
+        return (self.status or {}).get('gpu_arena_mib', self.announcement.get('gpu_arena_mib', 4448))
+
+    @property
+    def stage_port(self):
+        return (self.status or {}).get('stage_port', self.announcement.get('stage_port'))
+
+    @property
+    def stage_index(self):
+        return (self.status or {}).get('stage_index', self.announcement.get('stage_index'))
+
     def installed(self):
         return [m['name'] for m in self.tags if isinstance(m, dict) and isinstance(m.get('name'), str)]
 
@@ -117,10 +129,11 @@ class Node:
         be = st.get('backend') if isinstance(st.get('backend'), dict) else {}
         return {'id': self.id, 'name': self.cfg['name'], 'host': self.cfg['host'], 'online': self.online, 'loaded': self.loaded if self.online else '',
                 'models': [{'name': m['name'], 'size': m.get('size'), 'loaded': self.online and m['name'] == self.loaded} for m in self.tags if isinstance(m, dict) and 'name' in m],
-                'uptime_s': st.get('uptime_s'), 'build': st.get('build'), 'ctx_limit': st.get('ctx_limit'), 'gpu_reserved_bytes': be.get('gpu_reserved_bytes'),
+                'uptime_s': st.get('uptime_s'), 'build': st.get('build', self.announcement.get('build')), 'ctx_limit': st.get('ctx_limit', self.announcement.get('ctx_limit')), 'gpu_reserved_bytes': be.get('gpu_reserved_bytes'),
                 'tokens_per_second': be.get('tokens_per_second'), 'requests': st.get('requests'), 'errors': st.get('errors'), 'http': st.get('http'),
-                'agents': self.gate.snapshot(), 'node_agents': st.get('agents'), 'pending': self.pending, 'error': '' if self.online else self.error,
-                'last_seen': self.last_seen, 'allow_release': (st.get('config') or {}).get('allow_release_restart')}
+                'busy': bool(self.gate.busy or st.get('active_requests') or st.get('busy', self.announcement.get('busy', False))),
+                'agents': self.gate.snapshot(), 'quarantined': self.fenced, 'role': self.role, 'gpu_arena_mib': self.arena, 'stage_port': self.stage_port, 'stage_index': self.stage_index, 'node_agents': st.get('agents'), 'pending': self.pending, 'error': '' if self.online else self.error,
+                'worker': self.announcement.get('worker'), 'last_seen': self.last_seen, 'allow_release': (st.get('config') or {}).get('allow_release_restart')}
 
 
 class Fleet:
@@ -128,21 +141,27 @@ class Fleet:
         self.registry, self.settings, self.log = registry, settings, log
         self.nodes = {}
         self.session = None
+        self.upstream = None
         self.metrics = collections.deque(maxlen=5000)   # (time, http status, ttft ms | None, console, agent)
         self.sticky = {}        # (agent, model) -> console id
         self.agents_seen = {}   # agent -> {"last": ts, "console": id, "requests": n}
         self._task = None
         self._seen_version = -1
+        self.cluster = Cluster(self, core.DATA / 'cluster.json')
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self):
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=5, sock_connect=5, sock_read=1800))
+        self.upstream = aiohttp.ClientSession(timeout=self.session.timeout, connector=aiohttp.TCPConnector(limit=0))
         self.sync()
         self._task = asyncio.create_task(self._poll_loop())
 
     async def stop(self):
         if self._task:
             self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        if self.upstream:
+            await self.upstream.close()
         if self.session:
             await self.session.close()
 
@@ -153,11 +172,13 @@ class Fleet:
             if cid not in want:
                 del self.nodes[cid]
         for cid, c in want.items():
-            if cid in self.nodes:
-                self.nodes[cid].cfg = c
+            n = self.nodes.get(cid)
+            if n and (n.cfg['host'], n.cfg['api_port']) == (c['host'], c['api_port']):
+                n.cfg = c
             else:
                 self.nodes[cid] = Node(c)
         self._seen_version = self.registry.version
+        self.cluster.health_changed()
 
     async def _poll_loop(self):
         while True:
@@ -169,11 +190,11 @@ class Fleet:
                 raise
             except Exception as exc:  # noqa: BLE001 - the poller must never die
                 self.log('hub', f'poll error {type(exc).__name__}: {exc}')
-            await asyncio.sleep(max(1, int(self.settings.values['poll_seconds'])))
+            await asyncio.sleep(min(8, max(1, int(self.settings.values['poll_seconds']))))
 
     async def get(self, node, path, timeout=4):
         try:
-            async with self.session.get(node.url + path, timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+            async with self.session.get(node.url + path, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=timeout)) as r:
                 if r.status == 200:
                     return await r.json(content_type=None)
                 node.error = f'HTTP {r.status} from {path}'
@@ -182,21 +203,37 @@ class Fleet:
         return None
 
     async def poll(self, node):
+        started = time.monotonic()
         st = await self.get(node, '/native/status', 3)
+        before = (node.healthy, node.loaded, node.role, node.stage_port, node.stage_index, node.installed())
         was = node.online
-        if isinstance(st, dict):
+        if isinstance(st, dict) and st.get('app') == 'nicklabs-native':
+            node.rtt_ms = 0.8 * node.rtt_ms + 0.2 * (time.monotonic() - started) * 1000
             node.status, node.online, node.last_seen, node.error = st, True, time.time(), ''
+            backend = st.get('backend') or {}
+            if 'gpu_fenced' in backend or 'gpu_fenced' in st:
+                node.fenced = bool(backend.get('gpu_fenced') or st.get('gpu_fenced'))
+            if node.fenced:
+                self.cluster.health_changed()
             if not was:
                 self.log('hub', f'console {node.id} ({node.cfg["host"]}) is online: build {st.get("build")}, loaded {st.get("loaded") or "nothing"}')
             if time.time() - node.tags_at > 10 or not node.tags or (node.pending and time.time() - node.tags_at > 2):
                 tg = await self.get(node, '/api/tags', 4)
-                if isinstance(tg, dict):
-                    node.tags, node.tags_at = tg.get('models', []), time.time()
+                if isinstance(tg, dict) and isinstance(tg.get('models'), list):
+                    node.tags = [m for m in tg['models'] if isinstance(m, dict) and isinstance(m.get('name'), str)]
+                    node.tags_at = time.time()
             self._settle(node)
         else:
-            node.online = False
-            if was:
+            node.online = bool(node.beacon_at and time.monotonic() - node.beacon_at < 10)
+            if was and not node.online:
                 self.log('hub', f'console {node.id} went offline ({node.error})')
+
+        if node.announcement.get('worker') and time.monotonic() - node.beacon_at >= 12:
+            node.announcement.pop('worker', None)
+            self.cluster.on_announce(node)
+            self.cluster.on_inventory()
+        if before != (node.healthy, node.loaded, node.role, node.stage_port, node.stage_index, node.installed()):
+            self.cluster.health_changed()
 
     def _settle(self, node):
         p = node.pending
@@ -260,41 +297,34 @@ class Fleet:
         return {'state': 'restarting'}
 
     # ------------------------------------------------------------------ routing
-    def choose(self, model, agent, console=None):
-        """The console that should serve `model` for `agent`. Raises NoRoute with an actionable message."""
-        nodes = list(self.nodes.values())
-        if not nodes:
-            raise NoRoute('no console is registered: add one (dashboard -> Consoles, or `nlag consoles add <ip>`)', 503)
+    def candidates(self, model, console=None):
+        nodes = [n for n in self.nodes.values() if n.id not in self.cluster.assigned and n.id not in self.cluster.provisioning and n.role == 'single']
+        if not self.nodes:
+            raise NoRoute('no console is registered', 503)
         if console:
             n = self.nodes.get(console)
             if not n:
                 raise NoRoute(f'unknown console {console!r}', 404)
-            if not n.online:
-                raise NoRoute(f'console {console} is offline', 502)
+            if not n.healthy or n not in nodes:
+                raise NoRoute(f'console {console} unavailable', 503)
             if model not in n.installed():
                 raise NoRoute(f'{model!r} is not installed on {console}', 404)
-            return n
-        have = [n for n in nodes if n.online and model in n.installed()]
+            return [n]
+        have = [n for n in nodes if n.healthy and model in n.installed()]
         if not have:
+            if any(model in n.installed() for n in nodes):
+                raise NoRoute(f'no healthy replica for {model}', 503)
             raise NoRoute(f'model {model!r} is not installed on any online console', 404)
         loaded = [n for n in have if n.loaded == model and not (n.pending and n.pending['action'] == 'unload')]
         if loaded:
-            key = (agent, model)
-            if self.settings.values['agent_routing'] == 'sticky' and agent:
-                pin = self.nodes.get(self.sticky.get(key, ''))
-                if pin in loaded:
-                    return pin
-            best = min(loaded, key=lambda n: (n.gate.depth(), n.used))
-            if agent:
-                self.sticky[key] = best.id
-            return best
+            return loaded
         loading = [n for n in have if n.pending and n.pending['action'] == 'load' and n.pending['model'] == model]
         if loading:
-            return loading[0]
+            return loading
         if self.settings.values['auto_load'] == 'idle-only':
-            idle = [n for n in have if not n.loaded and not n.pending and n.gate.depth() == 0]
+            idle = [n for n in have if not n.loaded and not n.pending and (n.id not in self.cluster.owners or self.cluster.owners[n.id].model == model)]
             if idle:
-                return min(idle, key=lambda n: n.used)
+                return idle
         raise NoRoute(f'model {model!r} is installed on {", ".join(n.id for n in have)} but not loaded, and every console is busy with another model: load it from the dashboard, '
                       f'or address a console explicitly ({model}@{have[0].id})', 409)
 
@@ -311,6 +341,8 @@ class Fleet:
             await asyncio.sleep(1.5)
             if node.loaded == model and node.online and not node.pending:
                 return
+            if not node.online and time.time() - node.last_seen > 20:
+                raise NoRoute(f'console {node.id} did not return after model switch', 503)
             if node.pending is None and node.loaded != model and node.online:
                 raise NoRoute(f'console {node.id} did not load {model}', 502)
         raise NoRoute(f'timed out waiting for {node.id} to load {model}', 504)
@@ -330,44 +362,94 @@ class Fleet:
                 'ttft_ms_median': statistics.median(ttfts) if ttfts else None}
 
     # ------------------------------------------------------------------ proxy
-    async def forward(self, request, node, path, body, public=None, bare=None, agent='', gated=True):
-        """Serve one request on `node`: wait for the console's turn (round-robin across agents), make sure the model is loaded, stream the answer."""
-        mark = {'t0': time.monotonic()}
-        status = 500
-        got_gate = False
+    async def forward(self, request, model, pin, body, public, agent, gated, priority):
+        mark = {'t0': time.monotonic(), 'committed': False}
+        status, node = 500, None
+        tried = set()
         try:
-            if gated:
-                await node.gate.acquire(agent)
-                got_gate = True
-                node.used = time.time()
-                if bare and node.loaded != bare:
-                    await self.ensure_loaded(node, bare)
-            resp = await self._proxy(request, node, path, body, public, bare, agent, mark)
-            status = resp.status
-            return resp
+            self.cluster.rate_check(agent)
+            while True:
+                lease = await self.cluster.acquire(model, agent, pin, priority, tried)
+                node = lease.chain[0]
+                tried.add(tuple(n.id for n in lease.chain))
+                async def run():
+                    if gated and node.role == 'single' and node.loaded != model:
+                        lease.loading = True
+                        try:
+                            await self.ensure_loaded(node, model)
+                        finally:
+                            lease.loading = False
+                    return await self._proxy(request, lease.chain, request.path, body, public, model, agent, mark)
+                operation = asyncio.create_task(run())
+                loss = asyncio.create_task(lease.lost.wait())
+                try:
+                    await asyncio.wait((operation, loss), return_when=asyncio.FIRST_COMPLETED)
+                    if operation.done():
+                        resp = operation.result()
+                        status = resp.status
+                        return resp
+                    if mark['committed']:
+                        # A partially delivered stream cannot be replayed on another GPU.
+                        if request.transport is not None:
+                            request.transport.close()
+                        raise ConnectionResetError('stream stage lost')
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    if mark['committed']:
+                        raise
+                    self.log('hub', f'replica {node.id} unavailable: {type(exc).__name__}')
+                except NoRoute as exc:
+                    if exc.status not in (502, 503, 504):
+                        raise
+                finally:
+                    operation.cancel()
+                    loss.cancel()
+                    try:
+                        await asyncio.gather(operation, loss, return_exceptions=True)
+                    finally:
+                        self.cluster.release(lease)
         except NoRoute as exc:
             status = exc.status
-            return web.json_response({'error': {'message': str(exc), 'type': 'no_route'}}, status=exc.status)
+            return web.json_response({'error': {'message': str(exc), 'type': 'no_route'}}, status=status, headers=exc.headers)
         except (asyncio.CancelledError, ConnectionResetError):
             status = 499
             raise
         finally:
-            if got_gate:
-                node.gate.release()
             self.record(status, mark.get('ttft'), node, agent)
 
-    async def _proxy(self, request, node, path, body, public, bare, agent, mark):
+    async def _proxy(self, request, chain, path, body, public, bare, agent, mark):
+        node = chain[0]
         headers = {k: v for k, v in request.headers.items() if k.lower() in ('content-type', 'accept')}
         if agent:
             headers['X-Agent-Id'] = agent
         url = node.url + path + (('?' + request.query_string) if request.query_string else '')
+        if node.role == 'stage':
+            headers['X-NickLabs-Stages'] = json.dumps(
+                [[n.id, n.cfg['host'], n.stage_port] for n in chain], separators=(',', ':'))
+        upstream = await self.upstream.request(request.method, url, data=body, headers=headers, allow_redirects=False)
         try:
-            upstream = await self.session.request(request.method, url, data=body, headers=headers, allow_redirects=False)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            return web.json_response({'error': {'message': f'console {node.id} unreachable: {type(exc).__name__}', 'type': 'upstream'}}, status=502)
-        try:
+            if upstream.status in (500, 502, 503, 504):
+                raw = await upstream.read()
+                failed_id = upstream.headers.get('X-NickLabs-Failed-Stage')
+                failed = next((stage for stage in chain if stage.id == failed_id), node)
+                fenced = b'gpu_fenced' in raw or b'gpu_fault' in raw
+                if fenced:
+                    failed.fenced = True
+                    self.cluster.health_changed()
+                elif failed_id == failed.id and upstream.status in (502, 504):
+                    failed.online = False
+                    self.cluster.health_changed()
+                if fenced or upstream.status != 500:
+                    raise NoRoute(f'replica {node.id} returned HTTP {upstream.status}', 503)
+            if node.role == 'stage' and upstream.status < 400:
+                expected = ','.join(n.id for n in chain)
+                if upstream.headers.get('X-NickLabs-Chain') != expected:
+                    raise NoRoute('stage entry did not acknowledge the selected chain', 503)
             out_headers = {k: v for k, v in upstream.headers.items() if k.lower() in protocol.PASS_HEADERS or k.lower().startswith('x-native-')}
             out_headers['X-NickLabs-Console'] = node.id
+            if node.role == 'stage':
+                out_headers['X-NickLabs-Chain'] = ','.join(n.id for n in chain)
+            if upstream.status == 429:
+                out_headers.setdefault('Retry-After', '1')
             ctype = upstream.headers.get('Content-Type', '')
             streaming = upstream.headers.get('Transfer-Encoding', '').lower() == 'chunked' or 'event-stream' in ctype or 'ndjson' in ctype
             if not streaming:
@@ -376,6 +458,7 @@ class Fleet:
                     raw = protocol.rewrite_model_line(raw, public, bare)
                 return web.Response(status=upstream.status, body=raw, headers=out_headers)
             resp = web.StreamResponse(status=upstream.status, headers={**out_headers, 'X-Accel-Buffering': 'no'})
+            mark['committed'] = True
             await resp.prepare(request)
             pending = b''
             try:

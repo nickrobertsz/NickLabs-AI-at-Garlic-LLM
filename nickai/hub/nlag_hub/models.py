@@ -1,14 +1,16 @@
 """The model library (bundles built on the user's computer) and the background jobs that fill it and push it to consoles."""
 import json
+import math
 import pathlib
 import shutil
+import tempfile
 import threading
 import time
 import traceback
 import uuid
 
 from . import core, ftp, sourcing
-from .convert import qwen35, sources
+from .convert import dense, hybrid27, qwen35, sources
 
 LIB = lambda: core.DATA / 'library'            # noqa: E731
 CACHE = lambda: core.DATA / 'cache'            # noqa: E731
@@ -138,36 +140,56 @@ def _safe_import_path(p):
     return p
 
 
-def build_from_source(src, model_id, origin, note, cancelled, size_hint=''):
+def build_from_source(src, model_id, origin, note, cancelled, size_hint='', *, context=None, kv_precision='fp16'):
     """Convert an opened source into a library bundle. Returns the library meta."""
     cfg = src.cfg
-    est = qwen35.estimate_bytes(cfg)
-    if est > qwen35.GPU_WEIGHT_BUDGET:
-        raise ValueError(f'this model needs about {est / 1e9:.1f} GB of weights, but a console holds about {qwen35.GPU_WEIGHT_BUDGET / 1e9:.1f} GB. '
-                         'The engine keeps all weights in one console\'s GPU memory; splitting a model over several consoles is not implemented yet.')
-    bad = qwen35.shape_problem(cfg)
-    if bad:
-        raise ValueError(bad[0].upper() + bad[1:])
-    arch = 'qwen3.5-' + qwen35.size_label(cfg, size_hint or src.label())
-    work = WORK() / model_id
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
-    try:
+    arch = cfg.get('model_type')
+    is_dense = arch in dense.ARCH
+    hybrid_pipeline = not is_dense and src.kind == 'hf' and hybrid27.supported(cfg)
+    if hybrid_pipeline:
+        est = hybrid27.layout(cfg)[0]['size']
+        arch = 'qwen3.5-27b'
+    elif is_dense:
+        est = dense.check_fit(cfg, pipeline=True, kv_precision=kv_precision)
+    else:
+        if 'layer_types' not in cfg:
+            raise ValueError(f'unsupported decoder architecture {arch!r}')
+        est = qwen35.estimate_bytes(cfg)
+        if est > qwen35.GPU_WEIGHT_BUDGET:
+            count = math.ceil(est / qwen35.GPU_WEIGHT_BUDGET)
+            raise ValueError(f'{est / 1e9:.1f} GB of weights requires at least {count} consoles in a pipeline')
+        bad = qwen35.shape_problem(cfg)
+        if bad:
+            raise ValueError(bad[0].upper() + bad[1:])
+        arch = 'qwen3.5-' + qwen35.size_label(cfg, size_hint or src.label())
+    WORK().mkdir(parents=True, exist_ok=True)
+    out = LIB() / model_id
+    with tempfile.TemporaryDirectory(dir=WORK(), prefix=model_id + '-') as tmp:
+        work = pathlib.Path(tmp)
+        staged = work / 'bundle'
         note(f'converting {origin} ({arch}, ~{est / 1e9:.1f} GB) - this takes a few minutes', 0.02)
-        qwen35.convert(src, work, model_id, progress=lambda m, f: note(m, f), cancelled=cancelled)
-        out = LIB() / model_id
-        built = qwen35.make_bundle(work, out, model_id, arch, core.ASSETS, display_name=model_id)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    meta = {'id': model_id, 'name': built['name'], 'arch': arch, 'origin': origin, 'bytes': built['weights_bytes'], 'created': int(time.time()), 'trust': built['trust'],
-            'quantization': 'q4i', 'source_kind': src.kind}
-    (out / 'meta.json').write_text(json.dumps(meta, indent=1))
+        if hybrid_pipeline:
+            built = hybrid27.build_bundle(src, staged, core.ASSETS, note, cancelled)
+        elif is_dense:
+            built = dense.build_bundle(src, staged, model_id, core.ASSETS, note, cancelled, pipeline=True,
+                                       context=context, kv_precision=kv_precision)
+        else:
+            qwen35.convert(src, work, model_id, progress=note, cancelled=cancelled)
+            built = qwen35.make_bundle(work, staged, model_id, arch, core.ASSETS, display_name=model_id)
+        meta = {'id': model_id, 'name': built['name'], 'arch': arch, 'origin': origin, 'bytes': built['weights_bytes'],
+                'created': int(time.time()), 'trust': built['trust'], 'quantization': 'q8b' if is_dense else ('q4i/q3i' if hybrid_pipeline else 'q4i'),
+                'source_kind': src.kind}
+        (staged / 'meta.json').write_text(json.dumps(meta, indent=1))
+        if cancelled():
+            raise InterruptedError('conversion cancelled')
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # Atomic publication also prevents competing jobs from overwriting a completed bundle.
+        staged.rename(out)
     note(f'{model_id} is ready in the library ({built["weights_bytes"] / 1e9:.2f} GB)', 0.97)
     return meta
 
 
-def import_job(spec, name=None, push_to=(), consoles=None):
+def import_job(spec, name=None, push_to=(), consoles=None, *, context=None, kv_precision='fp16'):
     """Return a job function for Jobs.start. spec: 'ollama-local:qwen3.5:4b' | 'ollama:qwen3.5:4b' | 'hf:Qwen/Qwen3.5-4B' | 'path:/import/model.gguf'."""
     kind, _, ref = spec.partition(':')
     if kind not in ('ollama-local', 'ollama', 'hf', 'path') or not ref:
@@ -191,7 +213,8 @@ def import_job(spec, name=None, push_to=(), consoles=None):
             p = _safe_import_path(ref)
             src, origin, hint = sources.open_source(p), f'file: {p.name}', p.name
         arch_hint = qwen35.size_label(src.cfg, hint)
-        base = name or sourcing.slug(f'qwen3.5-{arch_hint}-{src.kind}')
+        family = src.cfg.get('model_type')
+        base = name or sourcing.slug(f'{hint}-{src.kind}' if family in dense.ARCH else f'qwen3.5-{arch_hint}-{src.kind}')
         if not sourcing.NAME_RE.match(base):
             raise sourcing.SourceError('model name: letters, digits, . _ -')
         mid = unique_id(base) if not name else name
@@ -199,7 +222,7 @@ def import_job(spec, name=None, push_to=(), consoles=None):
             raise sourcing.SourceError(f'{name!r} already exists in the library: choose another name or delete it first')
         if len(ftp.DATA + '/models/' + mid) >= 80:
             raise sourcing.SourceError('model name too long for the console (path limit): use at most ~40 characters')
-        meta = build_from_source(src, mid, origin, note, cancelled, hint)
+        meta = build_from_source(src, mid, origin, note, cancelled, hint, context=context, kv_precision=kv_precision)
         results = {}
         for cid in push_to:
             results[cid] = push(meta['id'], (consoles or {}).get(cid), note, cancelled)

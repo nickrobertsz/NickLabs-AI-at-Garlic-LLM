@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Fuzz the bundle validators (tokenizer / kernels / model index / mtp index) with mutations of the REAL files, under ASan/UBSan. They parse binary data on the
 load path before anything reaches the GPU: a crash or hang there would kill the console app at load. Property: every input is answered OK or REJECT, never a
-crash/hang; the unmutated files are OK. (Mutation helpers: put_u32le/u32le_at from the Slim PS4 worker with the masking fix; the Fat worker's mutate_bytes did not
+crash/hang; the unmutated files are OK. (Mutation helpers: put_u32le/u32le_at from the Slim PS4 worker with the masking fix; the console worker's mutate_bytes did not
 parse and was rewritten.)  Usage: fuzz_bundle.py <bundle dir> [seed]"""
 import os, random, subprocess, sys
-BUNDLE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'ps4-worker/build/bundle-9b'); SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 5
+BUNDLE = sys.argv[1] if len(sys.argv) > 1 else (os.environ.get('NLAG_BUILD_ROOT') or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'ps4-worker')) + '/build/bundle-9b'; SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 5
 DRV = os.environ.get('VALIDATE_DRIVER', '/tmp/validate_driver'); WEIGHTS = 4641752088
 INTERESTING = [0, 1, 2, 0x7fffffff, 0x80000000, 0xffffffff, 0x10000, 0x100000, 255, 256]
 

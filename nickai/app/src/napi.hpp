@@ -7,6 +7,7 @@
 #include "boot_log.hpp"
 #include "nauth.hpp"
 #include "nhttp.hpp"
+#include "nstage.hpp"
 #include "ntools.hpp"
 #include <atomic>
 #include <chrono>
@@ -19,7 +20,9 @@
 #include <set>
 #include <thread>
 #define NATIVE_VERSION "0.9.0"
-#define NATIVE_BUILD "nicklabs-native-0.1.5"
+#ifndef NATIVE_BUILD   // trial builds pass their own name (tools/build_native.py --build-name)
+#define NATIVE_BUILD "nicklabs-native-0.2.0-c10loader"
+#endif
 namespace napi {
 inline double mono() { return nclock::mono_s(); }
 inline std::string rfc3339() {
@@ -129,7 +132,7 @@ public:
 };
 class Api {
 public:
-    Api(NativeBackend& b, NativeConfig& c, std::string cfg_path = "") : be(b), cfg(c), cfg_path_(std::move(cfg_path)) { log.file = c.log_file; start_t = mono(); started_at_ = nclock::epoch_s(); }
+    Api(NativeBackend& b, NativeConfig& c, std::string cfg_path = "") : be(b), cfg(c), startup(c), cfg_path_(std::move(cfg_path)) { log.file = c.log_file; start_t = mono(); started_at_ = nclock::epoch_s(); }
     EventLog log;
     std::function<Json()> net_stats;   // set by main: the HTTP server's connection counters
     void handle(const nhttp::Request& q, nhttp::Responder& r) {
@@ -151,11 +154,50 @@ public:
         catch (const std::exception& e) { errors_++; log.add("ERROR", "preload " + name + ": unexpected " + e.what()); return false; }
         catch (...) { errors_++; log.add("ERROR", "preload " + name + ": unexpected unknown exception"); return false; }
     }
+    std::string console_id, interface_ip;
+    std::function<Json(const Json&)> worker_inventory;
+    std::function<Json()> slot_status;                       // C10 trial slots (nslot.hpp); empty in the fixture host
+    std::function<Json(const Json&, int&)> slot_action;
+    std::function<bool(const std::string&, bool)> restart_stage;
+    std::atomic<bool> worker_restarting{false};
+    Json announcement(const std::string& ip, int port) {
+        Json names = Json::array();
+        { std::lock_guard<std::mutex> lock(config_mu);
+          for (const auto& model : be.discover()) names.push_back(model.name); }
+        auto t = be.telemetry();
+        Json msg = {{"app","nicklabs-native"}, {"build", NATIVE_BUILD}, {"title_id","NLNA00001"},
+                {"console_id",console_id}, {"ip",ip}, {"api_port",port}, {"role",startup.role},
+                {"stage_port",startup.role == "stage" ? startup.stage_port : 0}, {"models",names},
+                {"gpu_arena_mib",t.value("gpu_reserved_bytes", uint64_t(0)) >> 20},
+                {"ctx_limit",be.ctx_limit()}, {"loaded",be.loaded()}, {"gpu_fenced",t.value("gpu_fenced", false)},
+                {"busy",active.load() != 0}};
+        if (worker_inventory) {
+            msg["worker"] = worker_inventory(t);
+            std::lock_guard<std::mutex> lock(config_mu);
+            if (msg["worker"].is_object()) msg["worker"]["peer_rtt_ms"] = peer_rtt_ms;
+        }
+        return msg;
+    }
+    void stage_connection(int fd, const std::string& ip) {
+        { std::lock_guard<std::mutex> lock(config_mu); if (!cfg.trusted(ip)) return; }
+        if (!startup.upstream.empty() && startup.upstream != ip) return;
+        nstage::prepare(fd);
+        try {
+            Lease l(*this);
+            if (gpu.acquire(0, nullptr, "stage")) throw ApiError(503, "busy", "GPU busy");
+            l.held = true; ++active;
+            if (worker_restarting) throw ApiError(503, "restarting", "stage is restarting");
+            nstage::serve(fd, be);
+        } catch (const NativeError& e) { nstage::error_reply(fd, e.code + ": " + e.what()); }
+        catch (const std::exception& e) { nstage::error_reply(fd, e.what()); }
+    }
     NativeBackend& backend() { return be; }
 private:
-    NativeBackend& be; NativeConfig& cfg; std::string cfg_path_;
+    NativeBackend& be; NativeConfig& cfg; const NativeConfig startup; std::string cfg_path_;
     FairGate gpu; std::atomic<int> waiting{0}, active{0}; std::atomic<unsigned> cancel_epoch_{0};
     std::atomic<unsigned long long> requests_{0}, errors_{0}, prompt_total{0}, completion_total{0}; double start_t; double started_at_ = 0;
+    std::mutex config_mu;
+    Json peer_rtt_ms = Json::object();
     std::mutex last_mu; Json last_error = nullptr; std::set<std::string> ignored_seen;
 
     void fail(nhttp::Responder& r, int http, const std::string& code, const std::string& msg) {
@@ -213,8 +255,30 @@ private:
             throw ApiError(501, "not_supported", "embeddings are not supported by the Garlic engine (no embedding head)");
         if (p == "/api/pull" || p == "/api/push" || p == "/api/create" || p == "/api/copy" || p.rfind("/api/blobs", 0) == 0 || (p == "/api/delete"))
             throw ApiError(501, "not_supported", "this model is not installed on the console, and pull/push/create/copy/delete are not supported: install bundles under /data/nicklabs-native/models (list them in models.json)");
+        if (p == "/native/worker" && m == "GET" && worker_inventory)
+            return json_reply(r, {{"console_id", console_id}, {"worker", worker_inventory(be.telemetry())}});
+        if ((p == "/native/worker/activate" || p == "/native/worker/release") && m == "POST") {
+            auto digest = parse_body(q).at("sha256").get<std::string>();
+            if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos)
+                throw ApiError(400, "bad_digest", "expected partition SHA-256");
+            Lease lease(*this); acquire(lease);
+            const bool release = p == "/native/worker/release";
+            if (release && be.telemetry().value("active_sha256", std::string()) != digest)
+                throw ApiError(409, "stage_changed", "resident stage differs from release request");
+            if (!restart_stage || !restart_stage(digest, release))
+                throw ApiError(409, "stage_changed", "selected partition differs from the requested digest");
+            worker_restarting = true;
+            return json_reply(r, {{"status", "restarting"}}, 202);
+        }
         if (p == "/native/status" && m == "GET") return json_reply(r, status());
         if (p == "/native/health" && m == "GET") return json_reply(r, {{"ok", true}, {"loaded", be.loaded()}, {"busy", active.load() > 0}});
+        if (p == "/native/slot" && m == "GET" && slot_status) return json_reply(r, slot_status());
+        if (p == "/native/slot" && m == "POST" && slot_action) {
+            const Json b = parse_body(q);
+            if (b.value("action", std::string()) != "confirm" && active.load() > 0 && !b.value("force", false)) throw ApiError(409, "busy", "requests are in flight; wait, cancel, or send force=true");
+            int code = 200; const Json out = slot_action(b, code);
+            return json_reply(r, out, code);
+        }
         if (p == "/native/log" && m == "GET") { size_t n = 100; auto i = q.query.find("n="); if (i != std::string::npos) n = std::min<size_t>(400, (size_t)atoi(q.query.c_str() + i + 2)); return json_reply(r, {{"log", log.tail(n)}}); }
         if (p == "/native/config" && m == "GET") return json_reply(r, cfg.to_json());
         if (p == "/native/config" && m == "POST") return set_config(r, parse_body(q));
@@ -237,6 +301,11 @@ private:
         if (!cur.empty()) for (auto& m : models()) if (m.name == cur)
             a.push_back({{"name", m.name}, {"model", m.name}, {"size", m.size}, {"digest", bare_digest(m.digest)}, {"details", details(m)}, {"expires_at", "2999-12-31T23:59:59Z"}, {"size_vram", m.size}, {"context_length", be.ctx_limit()}});
         return {{"models", a}};
+    }
+    // dense ChatML bundles (Qwen2.5, DeepSeek-R1-Distill) get the Hermes JSON tool-call format; Qwen3.5 keeps its XML format
+    bool hermes_tools(const std::string& model) {
+        auto ms = models(); auto* m = find_model(ms, model);
+        return m && (m->template_name == "chatml" || m->template_name == "deepseek-r1");
     }
     const ModelInfo* find_model(const std::vector<ModelInfo>& ms, std::string name) {
         if (name.empty()) name = cfg.default_model;
@@ -261,8 +330,14 @@ private:
         if (!one.empty()) { if (a.empty()) throw ApiError(404, "model_not_found", "model '" + one + "' not found"); return json_reply(r, a[0]); }
         json_reply(r, {{"object", "list"}, {"data", a}});
     }
+public:
+    struct Counts { int active, queued; unsigned long long requests, errors, in, out; Json gpu; };   // for the screen
+    Counts counts() { return {int(active.load()), int(waiting.load()), requests_, errors_, prompt_total, completion_total, gpu.snapshot()}; }
+private:
     Json status() {
-        return {{"app", "nicklabs-native"}, {"build", NATIVE_BUILD}, {"version", NATIVE_VERSION}, {"uptime_s", mono() - start_t}, {"started_at", started_at_}, {"http", net_stats ? net_stats() : Json::object()}, {"agents", gpu.snapshot()}, {"loaded", be.loaded()}, {"ctx_limit", be.ctx_limit()},
+        return {{"console_id", console_id}, {"role", startup.role}, {"stage_port", startup.role == "stage" ? startup.stage_port : 0},
+                {"stage", {{"l0",startup.l0}, {"l1",startup.l1}, {"upstream",startup.upstream}, {"downstream",startup.downstream}}},
+                {"app", "nicklabs-native"}, {"build", NATIVE_BUILD}, {"version", NATIVE_VERSION}, {"uptime_s", mono() - start_t}, {"started_at", started_at_}, {"http", net_stats ? net_stats() : Json::object()}, {"agents", gpu.snapshot()}, {"loaded", be.loaded()}, {"ctx_limit", be.ctx_limit()},
                 {"active_requests", active.load()}, {"queued_requests", waiting.load()}, {"requests", (unsigned long long)requests_}, {"errors", (unsigned long long)errors_},
                 {"prompt_tokens_total", (unsigned long long)prompt_total}, {"completion_tokens_total", (unsigned long long)completion_total},
                 {"last_error", snapshot_error()}, {"ignored_options_seen", ignored_list()}, {"backend", be.telemetry()}, {"config", cfg.to_json()}};
@@ -271,6 +346,7 @@ private:
     Json ignored_list() { std::lock_guard<std::mutex> l(last_mu); return Json(ignored_seen); }
     void set_config(nhttp::Responder& r, const Json& b) {
         std::vector<std::string> rk;
+        std::lock_guard<std::mutex> lock(config_mu);
         std::string e = cfg.apply(b, &rk);
         if (!e.empty()) throw ApiError(400, "bad_config", e);
         if (!cfg_path_.empty() && !write_file_atomic(cfg_path_, cfg.to_persist().dump(2))) throw ApiError(500, "config_write_failed", "could not persist configuration to " + cfg_path_);
@@ -288,6 +364,7 @@ private:
         if (rc == 2) throw ApiError(499, "client_gone", "client disconnected while queued");
         if (rc != 0) throw ApiError(503, "busy", "the PS4 GPU is busy with another request; retry later");
         l.held = true; active++;
+        if (worker_restarting) throw ApiError(503, "restarting", "worker is restarting");
     }
     void ensure_loaded(const std::string& name) {
         if (be.loaded() == name) return;
@@ -351,7 +428,7 @@ private:
     void count_tokens(nhttp::Responder& r, const Json& b) {
         Spec s; anthropic_messages(s, b);
         Json tools = b.contains("tools") ? anthropic_tools(b["tools"]) : Json::array();
-        Json chat = ntools::messages_to_chat(s.messages, tools);
+        Json chat = ntools::messages_to_chat(s.messages, tools, hermes_tools(b.value("model", std::string())));
         std::string all; for (auto& m : chat) all += "<|im_start|>" + m["role"].get<std::string>() + "\n" + m["content"].get<std::string>() + "<|im_end|>\n";
         Lease l(*this); acquire(l);
         if (be.loaded().empty()) throw ApiError(409, "no_model", "no model is loaded: token counting needs the model's tokenizer");
@@ -456,6 +533,10 @@ private:
             "logit_bias", "logprobs", "top_logprobs", "user", "n_probs", "ignore_eos", "cache_prompt"};
         return k;
     }
+    static int loops_field(const Json& v) {
+        if (!v.is_number_integer() || v.get<long long>() < 1 || v.get<long long>() > 4) throw ApiError(400, "bad_request", "loops must be an integer from 1 to 4");
+        return v.get<int>();
+    }
     void options(Spec& s, const Json& o, const std::set<std::string>& skip = {}) {
         if (o.is_null()) return;
         if (!o.is_object()) throw ApiError(400, "bad_request", "options must be an object");
@@ -465,8 +546,9 @@ private:
             if (k == "temperature") s.o.temperature = (float)num(v, 0, 2, "temperature");
             else if (k == "seed") { if (!v.is_number_integer()) throw ApiError(400, "bad_request", "seed must be an integer"); s.o.seed = (uint32_t)(v.get<long long>() & 0xffffffff); }
             else if (k == "num_predict" || k == "max_tokens") { if (!v.is_number_integer()) throw ApiError(400, "bad_request", k + " must be an integer"); long long n = v.get<long long>(); s.o.max_tokens = n <= 0 ? -1 : (int)std::min<long long>(n, 1 << 20); }
-            else if (k == "num_ctx") { if (!v.is_number_integer() || v.get<long long>() < 0) throw ApiError(400, "bad_request", "num_ctx must be a non-negative integer"); s.o.num_ctx = (uint32_t)std::min<long long>(v.get<long long>(), 1 << 24); }
+            else if (k == "num_ctx") { if (!v.is_number_integer() || v.get<long long>() < 0) throw ApiError(400, "bad_request", "num_ctx must be a non-negative integer"); s.o.num_ctx = (uint32_t)std::min<long long>(v.get<long long>(), UINT32_MAX); }
             else if (k == "stop") { s.stop = parse_stop(v); }
+            else if (k == "loops") s.o.loops = loops_field(v);
             else s.ignored.push_back(k);
         }
     }
@@ -487,6 +569,7 @@ private:
         Spec s; s.o.temperature = (float)cfg.default_temperature; s.o.max_tokens = cfg.default_max_tokens;
         bool oa = dialect.rfind("openai", 0) == 0, an = dialect == "anthropic";
         s.model = b.value("model", std::string());
+        if (b.contains("loops") && !b["loops"].is_null()) s.o.loops = loops_field(b["loops"]);
         s.stream = b.contains("stream") && !b["stream"].is_null() ? b["stream"].get<bool>() : !oa;
         if (b.contains("keep_alive")) s.keep_alive_s = parse_keep_alive(b["keep_alive"]);
         if (an) {
@@ -503,7 +586,7 @@ private:
             if (b.contains("tool_choice") && b["tool_choice"].is_object() && b["tool_choice"].value("type", std::string()) == "none") s.tool_choice = "none";
             anthropic_messages(s, b);
             if (b.contains("tools") && s.tool_choice != "none") s.tools = anthropic_tools(b["tools"]);
-            Json chat = ntools::messages_to_chat(s.messages, s.tools);
+            Json chat = ntools::messages_to_chat(s.messages, s.tools, hermes_tools(s.model));
             for (auto& m : chat) s.turns.push_back({m["role"], m["content"]});
             return s;
         }
@@ -561,7 +644,7 @@ private:
             }
             if (b.contains("tools") && s.tool_choice != "none") s.tools = norm_tools(b["tools"]);
             if (!s.messages.empty() || !s.tools.empty()) {
-                Json chat = ntools::messages_to_chat(s.messages, s.tools);
+                Json chat = ntools::messages_to_chat(s.messages, s.tools, hermes_tools(s.model));
                 for (auto& m : chat) s.turns.push_back({m["role"], m["content"]});
             }
         }
@@ -571,7 +654,7 @@ private:
     }
     // ---------------------------------------------------------------- inference
     struct Out { Json msg_calls = Json::array(); std::string content, thinking; GenStats st; std::string done_reason = "stop"; };
-    void infer(const nhttp::Request&, nhttp::Responder& r, const Json& body, const std::string& dialect) {
+    void infer(const nhttp::Request& q, nhttp::Responder& r, const Json& body, const std::string& dialect) {
         Spec s = build(body, dialect);
         bool oa = dialect.rfind("openai", 0) == 0, an = dialect == "anthropic";
         auto ms = models(); auto* mi = find_model(ms, s.model);
@@ -598,6 +681,25 @@ private:
         double load_s = mono() - t_start;
         if (s.o.max_tokens <= 0) s.o.max_tokens = 1 << 20;
         uint32_t lim = be.ctx_limit();
+        std::unique_ptr<nstage::Chain> chain;
+        auto route = q.header("x-nicklabs-stages");
+        if (!route.empty() || startup.role == "stage") {
+            NativeConfig net = startup;
+            { std::lock_guard<std::mutex> lock(config_mu); net.trusted_cidrs = cfg.trusted_cidrs; }
+            if (startup.role != "stage" || route.empty() || !net.trusted(q.peer_ip))
+                throw ApiError(409, "stage_route_required", "stage inference requires a trusted pipeline route");
+            static std::atomic<uint64_t> sequence{1};
+            chain = std::make_unique<nstage::Chain>(be, sequence++, [&](const std::string& id) {
+                if (!r.started()) r.add_header("X-NickLabs-Failed-Stage", id);
+            });
+            chain->open(Json::parse(route), interface_ip, net);
+            { std::lock_guard<std::mutex> lock(config_mu); peer_rtt_ms = chain->peer_rtt_ms; }
+            lim = chain->ctx;
+            r.add_header("X-NickLabs-Chain", chain->ack);
+            s.o.stage_step = [&](const uint32_t* t, uint32_t n, uint32_t pos, float temp, uint32_t seed) {
+                return chain->step(t, n, pos, temp, seed);
+            };
+        }
         uint32_t want = s.o.num_ctx ? s.o.num_ctx : (cfg.default_num_ctx ? cfg.default_num_ctx : lim);
         if (lim && want > lim) { want = lim; s.clamped = true; }
         s.o.num_ctx = want;
@@ -662,6 +764,7 @@ private:
         GenStats st;
         try {
             st = s.raw_mode ? be.generate(nullptr, &s.raw, s.o, cancelled, emit) : be.generate(&s.turns, nullptr, s.o, cancelled, emit);
+            if (chain) chain->finish();
         } catch (const NativeError& e) {
             if (begun) {   // error after the stream started: report in-band
                 log.add("ERROR", e.code + ": " + e.what()); errors_++;

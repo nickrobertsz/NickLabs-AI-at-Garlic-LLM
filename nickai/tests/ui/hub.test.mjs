@@ -8,7 +8,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = []; let failed = false; const errors = [];
 const check = (name, fn) => { try { fn(); log.push('PASS ' + name); } catch (e) { failed = true; log.push('FAIL ' + name + ': ' + e.message); } };
 const dom = await JSDOM.fromURL(BASE + '/', {runScripts: 'dangerously', resources: 'usable', pretendToBeVisual: true,
-  beforeParse(w) { w.fetch = (u, o) => fetch(new URL(u, BASE), o); w.addEventListener('error', e => errors.push(e.message)); w.confirm = () => true; w.prompt = () => null; }});
+  beforeParse(w) { w.TextDecoder ??= globalThis.TextDecoder; w.fetch = (u, o) => fetch(new URL(u, BASE), o); w.addEventListener('error', e => errors.push(e.message)); w.confirm = () => true; w.prompt = () => null; }});
 const w = dom.window; await new Promise(r => w.addEventListener('load', r));
 const $ = id => w.document.getElementById(id);
 const until = async (fn, ms = 12000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (fn()) return true; } catch (_) {} await sleep(150); } return false; };

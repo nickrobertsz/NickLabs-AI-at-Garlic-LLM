@@ -3,6 +3,7 @@
   nlag status                              consoles, loaded models, who is speaking
   nlag setup                               guided first-time setup (add a console, send the app, add a model)
   nlag consoles [add IP [--name N] | remove ID | check ID | install ID | scan | forget]
+  nlag cluster apply MODEL [--context N] [--dry-run]
   nlag models                              models on this computer and on every console
   nlag ollama                              models found in your local Ollama
   nlag pull SOURCE [--to ID,ID] [--name N] download/convert a model: qwen3.5:4b (Ollama registry), hf:Qwen/Qwen3.5-4B, ollama-local:qwen3.5:4b, path:/import/x.gguf
@@ -26,8 +27,8 @@ import urllib.request
 BASE = os.environ.get('NLAG_URL', 'http://localhost:8080').rstrip('/')
 
 
-def call(method, path, body=None, raw=False, timeout=60):
-    headers = {'Content-Type': 'application/json'}
+def call(method, path, body=None, raw=False, timeout=60, extra_headers=None):
+    headers = {'Content-Type': 'application/json', **(extra_headers or {})}
     if os.environ.get('NLAG_KEY'):
         headers['Authorization'] = 'Bearer ' + os.environ['NLAG_KEY']
     req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None, headers=headers, method=method)
@@ -103,6 +104,19 @@ def cmd_consoles(a):
         print('\nNow on the console: Settings -> Debug Settings -> Game -> Package Installer -> NickLabs AI on Garlic LLM, then start it.')
 
 
+def cmd_cluster_apply(a):
+    if not a.dry_run:
+        call('POST', '/hub/v1/discover', {}, timeout=120)
+    plan = call('POST', '/cluster/stage', dict(model=a.model, context=a.context, dry_run=a.dry_run), timeout=None)
+    token = plan.pop('prepared', None)
+    if not a.dry_run:
+        if not token:
+            sys.exit('hub returned no staging receipt')
+        call('PUT', '/cluster/config', plan['config'], extra_headers={'X-NickLabs-Prepared': token}, timeout=None)
+        plan['applied'] = True
+    print(json.dumps(plan, indent=2))
+
+
 def cmd_models(a):
     s = call('GET', '/hub/v1/state')
     print('On this computer:')
@@ -137,7 +151,7 @@ def cmd_pull(a):
     if not src.startswith(('ollama:', 'ollama-local:', 'hf:', 'path:')):
         src = 'ollama:' + src
     to = [x for x in (a.to or '').split(',') if x]
-    j = call('POST', '/hub/v1/models/import', {'source': src, 'name': a.name, 'push_to': to})
+    j = call('POST', '/hub/v1/models/import', {'source': src, 'name': a.name, 'push_to': to, 'kv_precision': a.kv_precision, 'context': a.context})
     print(f'job {j["id"]}: {j["title"]}')
     watch(j['id'])
 
@@ -168,10 +182,10 @@ def cmd_jobs(a):
 
 def cmd_chat(a):
     body = json.dumps({'model': a.model, 'messages': [{'role': 'user', 'content': a.text}], 'stream': True, 'max_tokens': a.max_tokens}).encode()
-    headers = {'Content-Type': 'application/json', **({'X-Agent-Id': a.agent} if a.agent else {}), **({'Authorization': 'Bearer ' + os.environ['NLAG_KEY']} if os.environ.get('NLAG_KEY') else {})}
+    headers = {'Content-Type': 'application/json', **({'X-Agent-Id': a.agent} if a.agent else {}), **({'X-Skills': a.skills} if a.skills else {}), **({'Authorization': 'Bearer ' + os.environ['NLAG_KEY']} if os.environ.get('NLAG_KEY') else {})}
     try:
         with urllib.request.urlopen(urllib.request.Request(BASE + '/v1/chat/completions', data=body, headers=headers), timeout=900) as r:
-            sys.stderr.write(f'[{r.headers.get("X-NickLabs-Console")}] ')
+            sys.stderr.write(f'[{r.headers.get("X-NickLabs-Console")}] ' + (f'[skills: {r.headers["X-NickLabs-Skills"]}] ' if r.headers.get('X-NickLabs-Skills') else ''))
             for line in r:
                 line = line.decode().strip()
                 if line.startswith('data: ') and line != 'data: [DONE]':
@@ -189,6 +203,27 @@ def cmd_agents(a):
     table([(c['id'], (c.get('agents') or {}).get('speaking') or '-', ','.join(f'{k}x{v}' for k, v in ((c.get('agents') or {}).get('queued') or {}).items()) or '-') for c in s['consoles']], ('CONSOLE', 'SPEAKING', 'WAITING'))
     print()
     table([(k, v['console'], v['requests'], f'{time.time() - v["last"]:.0f}s ago') for k, v in sorted(s['agents']['seen'].items(), key=lambda kv: -kv[1]['last'])] or [('-', '', '', '')], ('AGENT', 'CONSOLE', 'REQUESTS', 'LAST'))
+
+
+def cmd_skills(a):
+    from . import skills
+    if a.where == 'here':
+        found, bad = skills.discover(cli=True)
+        items, bad = [s.info() for s in found.values()], [{'skill': k, 'problem': v} for k, v in bad.items()]
+        if a.name:
+            if a.name not in found:
+                sys.exit(f'unknown skill {a.name}')
+            print(found[a.name].body)
+            return
+    elif a.name:
+        print(call('GET', f'/hub/v1/skills/{urllib.request.quote(a.name)}')['instructions'])
+        return
+    else:
+        d = call('GET', '/hub/v1/skills')
+        items, bad = d['skills'], d['problems']
+    table([(s['name'], s['version'], str(s['bytes']), s['description'][:90]) for s in items] or [('none', '', '', '')], ('SKILL', 'VERSION', 'BYTES', 'WHEN TO USE'))
+    for b in bad:
+        print(f'not usable: {b["skill"]}: {b["problem"]}')
 
 
 def cmd_logs(a):
@@ -261,7 +296,7 @@ def cmd_setup(a):
     if not s['library'] and s['consoles']:
         ol = [m for m in call('GET', '/hub/v1/ollama')['models'] if m['supported'] and m['bytes'] < 6e9]
         if ol:
-            print('\nQwen3.5 models found in your Ollama: ' + ', '.join(m['ref'] for m in ol))
+            print('\nCompatible models found in your Ollama: ' + ', '.join(m['ref'] for m in ol))
             ref = ask('Convert which one for the consoles? (empty to skip)', ol[0]['ref'])
             if ref:
                 watch(call('POST', '/hub/v1/models/import', {'source': 'ollama-local:' + ref, 'push_to': [c['id'] for c in s['consoles']]})['id'])
@@ -277,16 +312,23 @@ def main(argv=None):
     p = sub.add_parser('setup'); p.add_argument('--ip'); p.set_defaults(f=cmd_setup)
     p = sub.add_parser('consoles'); p.add_argument('action', nargs='?', choices=['list', 'add', 'remove', 'check', 'install', 'scan', 'forget']); p.add_argument('arg', nargs='?'); p.add_argument('--name')
     p.add_argument('--api-port', type=int); p.add_argument('--ftp-port', type=int); p.add_argument('--klog-port', type=int); p.set_defaults(f=cmd_consoles)
+    cluster = sub.add_parser('cluster').add_subparsers(dest='action', required=True)
+    apply = cluster.add_parser('apply')
+    apply.add_argument('model')
+    apply.add_argument('--context', type=int, help='optional context cap')
+    apply.add_argument('--dry-run', action='store_true')
+    apply.set_defaults(f=cmd_cluster_apply)
     sub.add_parser('models').set_defaults(f=cmd_models)
     sub.add_parser('ollama').set_defaults(f=cmd_ollama)
-    p = sub.add_parser('pull'); p.add_argument('source'); p.add_argument('--to'); p.add_argument('--name'); p.set_defaults(f=cmd_pull)
+    p = sub.add_parser('pull'); p.add_argument('source'); p.add_argument('--to'); p.add_argument('--name'); p.add_argument('--kv-precision', choices=['fp16', 'int8'], default='fp16'); p.add_argument('--context', type=int); p.set_defaults(f=cmd_pull)
     p = sub.add_parser('push'); p.add_argument('model'); p.add_argument('console'); p.set_defaults(f=cmd_push)
     p = sub.add_parser('load'); p.add_argument('model'); p.add_argument('console'); p.set_defaults(f=cmd_load)
     p = sub.add_parser('unload'); p.add_argument('console'); p.set_defaults(f=cmd_unload)
     p = sub.add_parser('rm'); p.add_argument('model'); p.add_argument('console', nargs='?'); p.set_defaults(f=cmd_rm)
     p = sub.add_parser('jobs'); p.add_argument('action', nargs='?', choices=['list', 'watch', 'cancel']); p.add_argument('id', nargs='?'); p.set_defaults(f=cmd_jobs)
-    p = sub.add_parser('chat'); p.add_argument('model'); p.add_argument('text'); p.add_argument('--agent'); p.add_argument('--max-tokens', type=int, default=256); p.set_defaults(f=cmd_chat)
+    p = sub.add_parser('chat'); p.add_argument('model'); p.add_argument('text'); p.add_argument('--agent'); p.add_argument('--skills', help='names, comma separated, or auto'); p.add_argument('--max-tokens', type=int, default=256); p.set_defaults(f=cmd_chat)
     sub.add_parser('agents').set_defaults(f=cmd_agents)
+    p = sub.add_parser('skills'); p.add_argument('name', nargs='?'); p.add_argument('--here', dest='where', action='store_const', const='here', default='hub', help='the skills of this computer and project instead of the hub'); p.set_defaults(f=cmd_skills)
     p = sub.add_parser('logs'); p.add_argument('file', nargs='?'); p.add_argument('-n', type=int, default=200); p.add_argument('--no-redact', action='store_true'); p.add_argument('-o', '--output'); p.set_defaults(f=cmd_logs)
     p = sub.add_parser('settings'); p.add_argument('pairs', nargs='*'); p.set_defaults(f=cmd_settings)
     a = ap.parse_args(argv)

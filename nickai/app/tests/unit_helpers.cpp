@@ -1,5 +1,5 @@
 // Unit tests for the pure helpers: Utf8 reassembly (nutf8.hpp) and the stop/tool TextGate (napi.hpp).
-// Inputs for the Utf8 table come from the Fat PS4 worker; its expected outputs were invalid hex, so expectations here are derived from the rules by Claude.
+// Inputs for the Utf8 table come from the console PS4 worker; its expected outputs were invalid hex, so expectations here are derived from the rules by Claude.
 // TextGate cases follow the Slim PS4 worker's categories with corrected expectations.
 #include "napi.hpp"
 #include "nutf8.hpp"

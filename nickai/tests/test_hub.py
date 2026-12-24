@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ['NLAG_CAPTURE'] = '0'
 os.environ['NLAG_DISCOVERY'] = '0'   # tests must never scan the real network or register real consoles
@@ -30,6 +31,7 @@ class FakeConsole:
         self.config = {}
         self.app = web.Application()
         r = self.app.router
+        r.add_get('/api/version', self.version)
         r.add_get('/native/status', self.status)
         r.add_get('/api/tags', self.tags)
         r.add_post('/native/load', self.load)
@@ -47,6 +49,9 @@ class FakeConsole:
     @property
     def port(self):
         return self.server.port
+
+    async def version(self, request):
+        return web.json_response({'version': 'fake-1'})
 
     async def status(self, request):
         return web.json_response({'app': 'nicklabs-native', 'build': 'fake-1', 'loaded': self.loaded, 'uptime_s': 5, 'requests': len(self.log), 'errors': 0, 'ctx_limit': 16384,
@@ -143,7 +148,7 @@ class Registry(HubCase):
             await self.api('POST', '/hub/v1/consoles', bad, status=400)
         await self.api('POST', '/hub/v1/consoles', {'host': '127.0.0.1', 'api_port': self.fakes[0].port}, status=400)   # duplicate address
         for i in range(3, 8):    # no limit of two (or three): seven consoles
-            await self.api('POST', '/hub/v1/consoles', {'host': f'10.0.0.{i}', 'name': f'extra {i}'}, status=201)
+            await self.api('POST', '/hub/v1/consoles', {'host': f'127.0.0.{i}', 'name': f'extra {i}'}, status=201)
         st = await self.api('GET', '/hub/v1/state')
         self.assertEqual(len(st['consoles']), 7)
         self.assertEqual([c['online'] for c in st['consoles']][:2], [True, True])
@@ -343,6 +348,10 @@ class Discovery(HubCase):
     consoles = 0
 
     async def test_finds_and_registers_consoles_on_the_network(self):
+        # Bind fakes only on loopback. Production discovery restricts addresses to RFC1918.
+        addresses = patch('nlag_hub.announcements.lan', lambda h: h.startswith('127.0.0.'))
+        addresses.start()
+        self.addCleanup(addresses.stop)
         from nlag_hub.discovery import scan
         a, b = await FakeConsole().start(), await FakeConsole().start()
         try:

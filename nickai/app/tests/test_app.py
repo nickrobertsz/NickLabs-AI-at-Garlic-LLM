@@ -4,7 +4,9 @@ import hashlib, json, os, shutil, signal, subprocess, sys, tempfile, threading, 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fixtures import free_port, make_bundle_variant, make_bundle_4b, wait_until
 A = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); R = os.path.dirname(A)
-APP = os.environ.get('NATIVE_APP_HOST_BIN', '/tmp/native-app-host'); BUNDLE = os.path.join(R, 'ps4-worker/build/bundle-9b'); TRUSTED = os.path.join(R, 'ps4-worker/trusted-assets.json')
+APP = os.environ.get('NATIVE_APP_HOST_BIN', '/tmp/native-app-host')
+WORKER = os.environ.get('NLAG_BUILD_ROOT', os.path.join(R, 'ps4-worker'))
+BUNDLE = os.path.join(WORKER, 'build/bundle-9b'); TRUSTED = os.path.join(WORKER, 'trusted-assets.json')
 
 def bundle_digest(d): return hashlib.sha256(open(os.path.join(d, 'bundle.json'), 'rb').read()).hexdigest()
 def bundle_size(d): return sum(v['bytes'] for v in json.load(open(os.path.join(d, 'bundle.json')))['files'].values())   # the app's definition: manifest bytes
@@ -59,6 +61,28 @@ class App(unittest.TestCase):
         self.assertEqual(self.ps(), ['qwen3.5-9b-garlic']); self.assertEqual(self.get('/api/ps')['models'][0]['context_length'], 16384)
         self.assertEqual(self.state()['desired_model'], 'qwen3.5-9b-garlic'); self.assertEqual(self.state()['restarts_since_ok'], 0)
         self.assertIn('data_dir_writable=yes', self.log())
+    def test_18_follow_up_reads_only_what_is_new(self):
+        self.start(); wait_until(lambda: self.ps() == ['qwen3.5-9b-garlic'], 60, 0.2, 'autoload'); long = 'word ' * 150
+        def ask(*turns):
+            s, b = self.call('POST', '/api/chat', {'model': 'qwen3.5-9b-garlic', 'stream': False, 'messages': [{'role': r, 'content': c} for r, c in turns]}); self.assertEqual(s, 200, b)
+            t = self.get('/native/status')['backend']; return t['last_prompt_tokens'], t['last_cached_tokens']
+        sy, q1, a1, q2 = ('system', 'rules ' + long), ('user', long), ('assistant', 'mock reply'), ('user', 'more ' + long)
+        n1, c1 = ask(sy, q1); self.assertEqual(c1, 0)
+        n2, c2 = ask(sy, q1, a1, q2); self.assertTrue(n1 - 12 < c2 < n1, (n1, c2))                 # all of the first request but its open answer
+        n3, c3 = ask(sy, q1, a1, q2, a1, ('user', 'x')); self.assertTrue(n2 - 12 < c3 < n2, (n2, c3))
+        n4, c4 = ask(sy, ('user', 'something else')); self.assertTrue(140 < c4 < 170, c4)          # the system turn only
+        n5, c5 = ask(sy, q1, a1, q2); self.assertEqual(c5, c4)                                     # written over since: not the old copy
+        n6, c6 = ask(('user', 'no system ' + long)); self.assertEqual(c6, 0)
+        n7, c7 = ask(sy, q1); self.assertEqual(c7, 0)                                              # its positions were written over as well
+        s, _ = self.call('POST', '/native/config', {'state_copies': 0}); self.assertEqual(s, 200); ask(sy, q1); self.assertEqual(ask(sy, q1, a1, q2)[1], 0)
+    def test_19_model_that_fails_to_load_is_not_tried_again(self):
+        self.start(); wait_until(lambda: self.ps() == ['qwen3.5-9b-garlic'], 60, 0.2, 'autoload'); self.stop(self.procs[-1])
+        st = self.state(); st['desired_model'] = 'second-model'; json.dump(st, open(os.path.join(self.dir, 'state.json'), 'w'))
+        self.start(MOCK_LOAD_FAULT='second'); wait_until(lambda: self.state().get('failed_model'), 60, 0.2, 'failure noted')
+        self.assertIn('mock shape 7', self.state()['failed_model']); self.assertEqual(self.state()['desired_model'], 'qwen3.5-9b-garlic'); self.stop(self.procs[-1])
+        self.start(MOCK_LOAD_FAULT='second'); wait_until(lambda: self.ps() == ['qwen3.5-9b-garlic'], 60, 0.2, 'good model again')
+        self.assertEqual(self.call('POST', '/native/config', {'default_loops': 2, 'state_copies': 1})[0], 200); saved = json.load(open(os.path.join(self.dir, 'config.local.json')))
+        self.assertNotIn('default_loops', saved); self.assertNotIn('state_copies', saved)
     def test_02_requests_during_load_wait_then_succeed(self):
         self.start(); s, b = self.chat()     # may arrive while the autoload holds the GPU gate: it queues, then runs
         self.assertEqual((s, b['message']['content']), (200, 'mock reply'))

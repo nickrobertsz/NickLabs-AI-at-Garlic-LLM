@@ -3,7 +3,7 @@
 <title>NickLabs AI on Garlic LLM</title><link rel="stylesheet" href="/static/style.css"></head>
 <body>
 <header><div><h1>NickLabs AI on Garlic LLM</h1><p class="muted" id="subtitle">Your PlayStation 4 consoles as local AI servers</p></div>
-<nav id="tabs"><a href="#consoles">Consoles</a><a href="#models">Models</a><a href="#playground">Playground</a><a href="#agents">Agents</a><a href="#logs">Logs</a><a href="#settings">Settings</a></nav></header>
+<nav id="tabs"><a href="#consoles">Consoles</a><a href="#cluster">Cluster</a><a href="#models">Models</a><a href="#playground">Playground</a><a href="#agents">Agents</a><a href="#logs">Logs</a><a href="#settings">Settings</a></nav></header>
 <p id="notice" role="status" aria-live="polite"></p>
 <main>
 <section data-view="consoles">
@@ -19,13 +19,18 @@
   </details>
 </section>
 
+<section data-view="cluster" hidden>
+  <div class="panel"><h2>Cluster consoles</h2><div id="cluster-consoles" class="cluster-scroll"></div></div>
+  <h2>Model groups</h2><div id="cluster-groups" class="cards"></div>
+</section>
+
 <section data-view="models" hidden>
   <div class="panel"><h2>Models on your computer</h2><p class="muted">Models converted for the consoles. Pick a console and send; it is checked and installed there, then load it from the Consoles page.</p>
     <div id="library"></div></div>
   <div class="panel"><h2>Add a model</h2>
     <div class="row"><label>Send to<select id="imp-targets" multiple size="4"></select></label>
       <div class="col">
-        <h3>From your Ollama</h3><p class="muted" id="ollama-note">Models already downloaded with Ollama on this computer are converted, with no new download. Only Qwen3.5 models work (the Garlic engine runs that family).</p><div id="ollama-local"></div>
+        <h3>From your Ollama</h3><p class="muted" id="ollama-note">Models already downloaded with Ollama on this computer are converted, with no new download. Supported families include Qwen2.5, Qwen3 dense, Llama 3 and Qwen3.5.</p><div id="ollama-local"></div>
         <h3>Download an Ollama model</h3><form id="imp-ollama" class="row"><label>Model<input id="imp-ollama-ref" placeholder="qwen3.5:4b" required></label><button>Download and convert</button></form>
         <h3>From HuggingFace</h3><form id="imp-hf" class="row"><label>Repository<input id="imp-hf-ref" placeholder="Qwen/Qwen3.5-4B" required></label><button>Download and convert</button></form>
       </div></div>

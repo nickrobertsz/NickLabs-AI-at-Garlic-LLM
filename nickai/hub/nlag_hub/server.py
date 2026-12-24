@@ -1,14 +1,18 @@
 """The hub web server: dashboard, management API (/hub/v1/*) and the Ollama / OpenAI / Anthropic compatible API in front of all consoles."""
 import asyncio
+import ftplib
 import hmac
 import json
 import os
 import pathlib
+import re
 import time
 
 from aiohttp import web
 
-from . import core, ftp, models, protocol, sourcing, support
+from . import core, ftp, models, protocol, skills, sourcing, support
+from .provision import Provisioner
+from .projects import Projects
 from .capture import Capture
 from .discovery import Discovery
 from .keys import KeyStore
@@ -23,6 +27,8 @@ FLEET = web.AppKey('fleet', Fleet)
 JOBS = web.AppKey('jobs', models.Jobs)
 CAPTURE = web.AppKey('capture', Capture)
 KEYS = web.AppKey('keys', KeyStore)
+PROJECTS = web.AppKey('projects', Projects)
+PROVISION = web.AppKey('provision', Provisioner)
 DISCOVERY = web.AppKey('discovery', Discovery)
 
 
@@ -74,11 +80,15 @@ async def guard(request, handler):
     except web.HTTPException:
         raise
     except NoRoute as exc:
-        return jerr(str(exc), exc.status)
+        return web.json_response({'error': {'message': str(exc)}}, status=exc.status, headers=exc.headers)
     except (ValueError, KeyError, core.RegistryError, sourcing.SourceError) as exc:
         return jerr(str(exc), 400)
     except FileNotFoundError:
         return jerr('not found', 404)
+    except (ftplib.Error, OSError) as exc:
+        if path in ('/cluster/stage', '/cluster/config'):
+            return jerr(str(exc), 502)
+        raise
 
 
 async def body_json(request):
@@ -97,6 +107,10 @@ async def index(request):
 def state_snapshot(app):
     fleet, reg = app[FLEET], app[REGISTRY]
     nodes = [fleet.nodes[c['id']].summary() for c in reg.list() if c['id'] in fleet.nodes]
+    for item in nodes:
+        lease = fleet.cluster.owners.get(item['id'])
+        if lease:
+            item['agents']['queued'] = fleet.cluster.queued(lease.model)
     return {'app': core.APP_NAME, 'version': core.VERSION, 'time': time.time(), 'consoles': nodes, 'metrics': fleet.metrics_summary(),
             'agents': {'seen': fleet.agents_seen, 'sticky': {f'{a}|{m}': c for (a, m), c in fleet.sticky.items()}},
             'jobs': app[JOBS].list(), 'library': models.library(), 'keys': app[KEYS].list(), 'discovery': {k: v for k, v in app[DISCOVERY].last.items() if k != 'apps'},
@@ -215,7 +229,8 @@ async def models_import(request):
     for c in push_to:
         if not reg.get(c):
             return jerr(f'unknown console {c!r}', 404)
-    fn = models.import_job(spec, d.get('name') or None, push_to, {c['id']: c for c in reg.list()})
+    fn = models.import_job(spec, d.get('name') or None, push_to, {c['id']: c for c in reg.list()},
+                           context=d.get('context'), kv_precision=d.get('kv_precision', 'fp16'))
     job = request.app[JOBS].start('import', f'import {spec}', fn)
     return web.json_response(job.to_json(), status=202)
 
@@ -317,7 +332,24 @@ async def support_bundle(request):
 # --------------------------------------------------------------------------------------------------------------------- compat API (clients)
 async def compat_tags(request):
     fleet = request.app[FLEET]
-    merged = protocol.merge_tags([(n.id, {'models': n.tags}, n.loaded) for n in fleet.nodes.values() if n.online], with_consoles=request.query.get('all') in ('1', 'true'))
+    entries = []
+    for node in fleet.nodes.values():
+        if not node.healthy:
+            continue
+        if node.id in fleet.cluster.assigned or node.role == 'stage':
+            tags = []
+            for tag in node.tags:
+                model = tag.get('name')
+                if model in fleet.cluster.groups:
+                    try:
+                        fleet.cluster.chains(model, node.id)
+                    except NoRoute:
+                        continue
+                    tags.append(tag)
+        else:
+            tags = [tag for tag in node.tags if tag.get('name') not in fleet.cluster.groups]
+        entries.append((node.id, {'models': tags}, node.loaded))
+    merged = protocol.merge_tags(entries, with_consoles=request.query.get('all') in ('1', 'true'))
     if request.path == '/v1/models':
         return web.json_response(protocol.merge_openai_models(merged))
     return web.json_response(merged)
@@ -351,13 +383,75 @@ async def compat_inference(request):
         return jerr('"model" is required', 400)
     agent = request.get('agent_bound') or protocol.agent_of(request.headers, body)   # a key dedicated to an agent speaks as that agent only
     fleet = request.app[FLEET]
-    try:
-        node = fleet.choose(model, agent, console)
-    except NoRoute as exc:
-        return jerr(str(exc), exc.status, type='no_route')
     body['model'] = model
+    asked = body.pop('skills', None) or request.headers.get('X-Skills', '')
+    if asked:
+        if not isinstance(asked, (str, list)):
+            raise ValueError('"skills" must be a list of names or "auto"')
+        active = await asyncio.to_thread(skills.apply, request.path, body, asked)
+        request['skills'] = skills.header(active) or 'none'
+        request.app[CAPTURE].log('hub', f'skills for {agent or "a request"}: {request["skills"]}')
     gated = request.path not in ('/api/show', '/v1/messages/count_tokens')
-    return await fleet.forward(request, node, request.path, json.dumps(body).encode(), public=public if public != model else None, bare=model, agent=agent, gated=gated)
+    priority = int(request.headers.get('X-Agent-Priority', '0'))
+    if not 0 <= priority <= 2:
+        raise ValueError('X-Agent-Priority must be 0, 1 or 2')
+    return await fleet.forward(request, model, console, json.dumps(body).encode(), public if public != model else None, agent, gated, priority)
+
+
+async def skills_list(request):
+    found, bad = await asyncio.to_thread(skills.discover)
+    name = request.match_info.get('name')
+    if name:
+        if name not in found:
+            return jerr(f'unknown skill {name!r}', 404)
+        s = found[name]
+        return web.json_response({**s.info(), 'files': s.files(), 'instructions': s.body})
+    return web.json_response({'skills': [s.info() for s in found.values()], 'problems': [{'skill': pathlib.Path(k).name, 'problem': v} for k, v in bad.items()]})
+
+
+async def show_skills(request, response):
+    if request.get('skills'):
+        response.headers['X-NickLabs-Skills'] = request['skills']
+
+
+async def cluster_status(request):
+    return web.json_response(request.app[FLEET].cluster.snapshot())
+
+
+async def cluster_catalog(request):
+    return web.json_response(await asyncio.to_thread(request.app[PROJECTS].catalog.snapshot))
+
+
+async def cluster_projects(request):
+    projects = request.app[PROJECTS]
+    if request.method == 'POST':
+        return web.json_response(await projects.add(await body_json(request)), status=201)
+    if request.method == 'DELETE':
+        return web.json_response(await projects.remove(request.match_info['pid']))
+    return web.json_response(projects.snapshot())
+
+
+async def cluster_config(request):
+    await request.app[PROVISION].commit(request.headers.get('X-NickLabs-Prepared'), await request.json())
+    return await cluster_status(request)
+
+
+async def cluster_stage(request):
+    return web.json_response(await request.app[PROVISION].prepare(await body_json(request)))
+
+
+async def cluster_plan(request):
+    body = await body_json(request)
+    model = body.get('model')
+    if (isinstance(model, str) and re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,95}', model)
+            and body.get('required_mib') is None and (models.LIB() / model / 'bundle.json').is_file()):
+        plan = await request.app[PROVISION].prepare({**body, 'dry_run': True})
+        primary = [slot[0] for slot in plan['config']['groups'][model][0]]
+        rows = {row['console']: row for row in plan['consoles']}
+        plan.update(stages=primary, ranges=[rows[cid] for cid in primary])
+        return web.json_response(plan)
+    return web.json_response(request.app[FLEET].cluster.place(body, details=True))
+
 
 
 async def not_found(request):
@@ -369,10 +463,12 @@ def create_app(data_dir=None):
     if data_dir:
         core.DATA = pathlib.Path(data_dir)
     core.DATA.mkdir(parents=True, exist_ok=True)
-    app = web.Application(middlewares=[guard], client_max_size=64 << 20)
+    app = web.Application(middlewares=[guard], client_max_size=64 << 20, handler_args={'handler_cancellation': True})
     registry, settings = core.Registry(), core.Settings()
     capture = Capture(registry, settings, core.DATA / 'logs')
     fleet = Fleet(registry, settings, log=lambda src, msg: capture.log(src, msg))
+    app[PROVISION] = Provisioner(fleet.cluster)
+    app[PROJECTS] = Projects(app[PROVISION], core.DATA)
     jobs = models.Jobs(log=lambda src, msg: capture.log(src, msg))
     keys = KeyStore()
     discovery = Discovery(registry, settings, fleet, log=lambda src, msg: capture.log(src, msg))
@@ -382,20 +478,33 @@ def create_app(data_dir=None):
         if os.environ.get('NLAG_CAPTURE', '1') != '0':   # tests/dev: never run a second reader against a console that something else already logs
             capture.start()
         await fleet.start()
+        await app[PROJECTS].start()
         if os.environ.get('NLAG_DISCOVERY', '1') != '0':
-            discovery.start()
+            await discovery.start()
 
     async def on_stop(a):
-        discovery.stop()
+        await discovery.stop()
+        await app[PROJECTS].stop()
         await fleet.stop()
         capture.close()
     app.on_startup.append(on_start)
+    app.on_response_prepare.append(show_skills)
     app.on_cleanup.append(on_stop)
     r = app.router
     r.add_get('/', index)
     r.add_static('/static/', STATIC)
     r.add_get('/healthz', lambda req: web.json_response({'ok': True}))
+    r.add_get('/cluster', cluster_status)
+    r.add_get('/cluster/catalog', cluster_catalog)
+    r.add_get('/cluster/projects', cluster_projects)
+    r.add_post('/cluster/projects', cluster_projects)
+    r.add_delete('/cluster/projects/{pid}', cluster_projects)
+    r.add_post('/cluster/stage', cluster_stage)
+    r.add_put('/cluster/config', cluster_config)
+    r.add_post('/cluster/plan', cluster_plan)
     r.add_get('/hub/v1/state', api_state)
+    r.add_get('/hub/v1/skills', skills_list)
+    r.add_get('/hub/v1/skills/{name}', skills_list)
     r.add_post('/hub/v1/consoles', consoles_add)
     r.add_put('/hub/v1/consoles/{cid}', consoles_update)
     r.add_delete('/hub/v1/consoles/{cid}', consoles_remove)
@@ -438,7 +547,7 @@ def main():
     ap.add_argument('--port', type=int, default=int(os.environ.get('NLAG_PORT', '8080')))
     ap.add_argument('--data', default=None)
     a = ap.parse_args()
-    web.run_app(create_app(a.data), host=a.host, port=a.port, access_log=None, print=lambda *_: None)
+    web.run_app(create_app(a.data), host=a.host, port=a.port, handler_cancellation=True, access_log=None, print=lambda *_: None)
 
 
 if __name__ == '__main__':

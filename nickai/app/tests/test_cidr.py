@@ -35,7 +35,7 @@ def rand_cidr(rnd):
 class Cidr(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(DRV): subprocess.run(['clang++', '-std=c++17', '-O1', '-g', '-fsanitize=address,undefined', '-I', os.path.join(A, 'src'), '-I', (os.path.join(A, 'vendor') if os.path.isdir(os.path.join(A, 'vendor')) else os.path.join(R, 'ps4-worker/vendor')), os.path.join(A, 'tests/cidr_driver.cpp'), '-o', DRV], check=True)
+        if not os.path.exists(DRV): subprocess.run(['clang++', '-std=c++17', '-O1', '-g', '-fsanitize=address,undefined', '-I', os.path.join(A, 'src'), '-I', (os.path.join(A, 'vendor') if os.path.isdir(os.path.join(A, 'vendor')) else (os.environ.get('NLAG_BUILD_ROOT') or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'ps4-worker')) + '/vendor'), os.path.join(A, 'tests/cidr_driver.cpp'), '-o', DRV], check=True)
     def test_validity_differential(self):
         rnd = random.Random(7); cs = list(SLIM) + [c for _, c in FAT] + [rand_cidr(rnd) for _ in range(6000)]
         got = run([{'op': 'v', 'cidr': c} for c in cs]); bad = [(c, g, oracle_valid(c)) for c, g in zip(cs, got) if (g == '1') != oracle_valid(c)]

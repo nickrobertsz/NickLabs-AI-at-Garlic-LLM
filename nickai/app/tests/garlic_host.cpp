@@ -22,6 +22,7 @@ int sceKernelUsleep(unsigned) { return 0; }
 int sceKernelDebugOutText(int, const char*, ...) { return 0; }
 int sceKernelAvailableFlexibleMemorySize(size_t* n) { *n = 0; return -1; }
 int sceKernelMapFlexibleMemory(void**, size_t, int, int) { return -1; }
+int sceKernelReserveVirtualRange(void**, size_t, int, size_t) { return -1; }   // KVFLEX: host has no virtual-range API -> fallback path
 int sceGnmDrawInitDefaultHardwareState350(uint32_t* p, uint32_t n) { memset(p, 0, n * 4); return 256; }
 int sceGnmSubmitCommandBuffers(uint32_t, void**, uint32_t*, void**, uint32_t*) { return int(0x80d11000u); }
 int sceGnmSubmitDone() { return 0; }

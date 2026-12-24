@@ -11,6 +11,7 @@ GGUFSource  reads an Ollama / llama.cpp GGUF (arch "qwen35"): dequantizes Q4_K/Q
             Verified tensor by tensor against the HuggingFace weights of Qwen3.5-4B (relative error = the Q4_K rounding, 0 for the F32 tensors).
 Input files are untrusted data: only headers are parsed and every offset is range-checked."""
 import json
+import math
 import mmap
 import pathlib
 import struct
@@ -50,6 +51,8 @@ class Safetensors:
         width = {'BF16': 2, 'F16': 2, 'F32': 4}.get(dt)
         if width is None:
             raise ValueError(f'unsupported dtype {dt} for {name}')
+        if any(not isinstance(n, int) or n < 0 for n in shape) or math.prod(shape) * width != b - a:
+            raise ValueError(f'tensor {name} byte length does not match its shape')
         if r0 is not None:
             if not (len(shape) == 2 and 0 <= r0 <= r1 <= shape[0]):
                 raise ValueError('bad row range')
@@ -71,12 +74,26 @@ class HFSource:
 
     def __init__(self, directory):
         self.dir = pathlib.Path(directory)
-        self.cfg = json.loads((self.dir / 'config.json').read_text())['text_config']
-        self.wmap = json.loads((self.dir / 'model.safetensors.index.json').read_text())['weight_map']
+        cfg = json.loads((self.dir / 'config.json').read_text())
+        self.cfg = cfg.get('text_config', cfg)
         self.files = {}
+        index = self.dir / 'model.safetensors.index.json'
+        if index.exists():
+            self.wmap = json.loads(index.read_text())['weight_map']
+        else:
+            self.wmap = {}
+            for path in sorted(self.dir.glob('*.safetensors')):
+                reader = Safetensors(path)
+                self.files[path.name] = reader
+                for name in reader.h:
+                    if name in self.wmap:
+                        raise ValueError(f'duplicate tensor {name}')
+                    self.wmap[name] = path.name
 
     def _file(self, name):
         f = self.wmap[name]
+        if pathlib.Path(f).name != f or not f.endswith('.safetensors'):
+            raise ValueError('invalid safetensors shard filename')
         if f not in self.files:
             self.files[f] = Safetensors(self.dir / f)
         return self.files[f]
@@ -103,15 +120,19 @@ class GGUFSource:
         self.tensors = {t.name: t for t in self.reader.tensors}
         meta = {}
         for k, f in self.reader.fields.items():
-            if k.startswith(('general.architecture', 'general.size_label', 'general.name')) or k.startswith('qwen35.'):
+            if k.startswith(('general.architecture', 'general.size_label', 'general.name')) or k.split('.')[0] in ('qwen35', 'qwen2', 'qwen3', 'llama'):
                 try:
                     meta[k] = f.contents()
                 except Exception:  # noqa: BLE001 - metadata we do not need may be of a type the reader cannot decode
                     pass
         self.meta = meta
         arch = str(meta.get('general.architecture', ''))
+        if arch in ('llama', 'qwen2', 'qwen3'):
+            from .dense_source import gguf_config
+            self.cfg = gguf_config(self, arch)
+            return
         if arch != 'qwen35':
-            raise ValueError(f'unsupported architecture {arch!r}: the Garlic engine runs Qwen3.5 (GGUF architecture "qwen35") only')
+            raise ValueError(f'unsupported decoder architecture {arch!r}')
         g = lambda k: meta['qwen35.' + k]  # noqa: E731
         emb = self.tensors['token_embd.weight']
         head_dim = int(g('attention.key_length'))
@@ -171,6 +192,9 @@ class GGUFSource:
     def _map(self, name):
         """-> (get(r0, r1), shape()) for a HuggingFace tensor name."""
         c = self.cfg
+        if c.get('model_type') in ('llama', 'qwen2', 'qwen3'):
+            from .dense_source import gguf_tensor
+            return gguf_tensor(self, name)
         if name == PREFIX + 'embed_tokens.weight':
             return (lambda r0=None, r1=None: self._raw('token_embd.weight', r0, r1)), (lambda: (c['vocab_size'], c['hidden_size']))
         if name == PREFIX + 'norm.weight':
@@ -216,6 +240,8 @@ class GGUFSource:
 
     def get(self, name, r0=None, r1=None):
         f, _ = self._map(name)
+        if self.cfg.get('model_type') in ('llama', 'qwen2', 'qwen3'):
+            return f(r0, r1)
         if r0 is not None:
             if name == PREFIX + 'embed_tokens.weight':
                 return f(r0, r1)

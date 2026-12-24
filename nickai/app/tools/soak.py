@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Load/chaos driver for a native node. soak.py HOST PORT [--seconds N] [--workers K] [--model NAME]
-(The Fat PS4 worker's draft was truncated and wrong; rewritten by Claude.) Exit 1 on any unexpected outcome."""
+(The console PS4 worker's draft was truncated and wrong; rewritten by Claude.) Exit 1 on any unexpected outcome."""
 import argparse, http.client, json, random, sys, threading, time
 JH = {"Content-Type": "application/json"}
 

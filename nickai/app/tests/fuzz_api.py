@@ -20,7 +20,7 @@ BASE = {  # valid baselines per endpoint
     '/v1/messages/count_tokens': {'model': M, 'messages': U},
     '/api/show': {'model': M}, '/native/config': {'default_num_ctx': 1024, 'max_queue': 8}, '/native/load': {'model': M}, '/native/unload': {},
 }
-FAT_SEEDS = [  # as delivered by the Fat worker (messages/options/etc. hostile)
+FAT_SEEDS = [  # as delivered by the console worker (messages/options/etc. hostile)
     {'model': M, 'messages': 'This is a string instead of an array of objects'}, {'model': M, 'messages': [{'role': 'user', 'content': None}]}, {'model': M, 'messages': [{'role': 'user', 'content': 42}]},
     {'model': M, 'messages': [{'role': ['user', 'system'], 'content': 'Hello'}]}, {'model': M, 'messages': [{'role': 'user', 'content': 'Hello', 'tools': {'name': 'search'}}]},
     {'model': M, 'messages': [{'role': 'user', 'content': 'Hello', 'tools': [{'name': None}]}]}, {'model': M, 'stop': 123}, {'model': M, 'options': 'invalid string'}, {'model': M, 'options': {'temperature': 'hot'}},

@@ -3,7 +3,7 @@
 int fails = 0;
 #define EXPECT(c, m) do { if (!(c)) { std::cout << "FAIL " << m << "\n"; fails++; } } while (0)
 int main() {
-    // ct_equal: includes the case the Fat worker's draft got wrong (trailing NUL)
+    // ct_equal: includes the case the console worker's draft got wrong (trailing NUL)
     EXPECT(ct_equal("", "") && ct_equal("abc", "abc") && ct_equal(std::string("a\0b", 3), std::string("a\0b", 3)), "equal strings");
     EXPECT(!ct_equal("abc", "abd") && !ct_equal("abc", "ab") && !ct_equal("ab", "abc") && !ct_equal("", "a") && !ct_equal("a", ""), "different strings");
     EXPECT(!ct_equal("abc", std::string("abc\0", 4)) && !ct_equal(std::string("abc\0", 4), "abc") && !ct_equal("", std::string(1, '\0')), "trailing NUL must differ (draft bug)");

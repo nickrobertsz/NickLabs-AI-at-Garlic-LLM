@@ -20,12 +20,15 @@ inline std::string dumpu(const Json& j) {
     }
     return j.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
-inline std::string tool_system_block(const Json& tools) {
+inline std::string tool_system_block(const Json& tools, bool hermes = false) {
     std::string lines;
     for (auto& t : tools) {
         if (!lines.empty()) lines += "\n";
         lines += "{\"type\": \"function\", \"function\": " + dumpu(t) + "}";
     }
+    if (hermes)   // Qwen2.5 / DeepSeek-R1-Distill (ChatML dense models): the JSON tool-call format their own templates teach
+        return "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" + lines +
+               "\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>";
     return "# Tools\n\nYou have access to the following functions:\n\n<tools>\n" + lines + "\n</tools>\n\n"
            "If you choose to call a function ONLY reply in the following format with NO suffix:\n\n"
            "<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n"
@@ -38,7 +41,8 @@ inline std::string tool_system_block(const Json& tools) {
            "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n"
            "</IMPORTANT>";
 }
-inline std::string render_call(const std::string& name, const Json& args) {
+inline std::string render_call(const std::string& name, const Json& args, bool hermes = false) {
+    if (hermes) return "<tool_call>\n{\"name\": " + dumpu(Json(name)) + ", \"arguments\": " + dumpu(args.is_object() ? args : Json::object()) + "}\n</tool_call>";
     std::string o = "<tool_call>\n<function=" + name + ">";
     if (args.is_object())
         for (auto it = args.begin(); it != args.end(); ++it)
@@ -47,12 +51,13 @@ inline std::string render_call(const std::string& name, const Json& args) {
 }
 // messages: [{role, content(string), tool_calls?:[{name,arguments(object)}]}] -> [{role, content}] with tool results folded
 // into user turns (<tool_response>) and the tool block prepended to the system prompt.
-inline Json messages_to_chat(const Json& messages, const Json& tools) {
+inline Json messages_to_chat(const Json& messages, const Json& tools, bool hermes = false) {
     std::string sys;
     auto addsys = [&](const std::string& s) { if (!s.empty()) sys += (sys.empty() ? "" : "\n\n") + s; };
-    if (tools.is_array() && !tools.empty()) addsys(tool_system_block(tools));
+    if (!hermes && tools.is_array() && !tools.empty()) addsys(tool_system_block(tools));
     for (auto& m : messages)
         if (m.value("role", "") == "system" && m.value("content", Json("")).is_string()) addsys(m.value("content", std::string()));
+    if (hermes && tools.is_array() && !tools.empty()) addsys(tool_system_block(tools, true));   // Qwen2.5 template order: system text, then # Tools
     Json out = Json::array();
     if (!sys.empty()) out.push_back({{"role", "system"}, {"content", sys}});
     std::string pending;
@@ -67,7 +72,7 @@ inline Json messages_to_chat(const Json& messages, const Json& tools) {
         if (role != "user" && role != "assistant") throw std::invalid_argument("unsupported role: " + role);
         if (role == "assistant" && m.contains("tool_calls") && m["tool_calls"].is_array() && !m["tool_calls"].empty()) {
             std::string blocks;
-            for (auto& c : m["tool_calls"]) blocks += (blocks.empty() ? "" : "\n") + render_call(c.value("name", ""), c.value("arguments", Json::object()));
+            for (auto& c : m["tool_calls"]) blocks += (blocks.empty() ? "" : "\n") + render_call(c.value("name", ""), c.value("arguments", Json::object()), hermes);
             bool nonblank = content.find_first_not_of(" \t\r\n") != std::string::npos;
             while (!content.empty() && isspace((unsigned char)content.back())) content.pop_back();
             content = (nonblank ? content + "\n\n" : "") + blocks;
@@ -133,6 +138,18 @@ inline bool parse_function(const std::string& s, const Json& tools, Json& call) 
         if (!val.empty() && val.back() == '\n') val.pop_back();
         args[key] = coerce(val, props.is_object() && props.contains(key) ? props[key] : Json());
         p = ve + 12;
+    }
+    if (args.empty() && body.find("<parameter=") == std::string::npos) {
+        // Dense ChatML models (Qwen2.5 / DeepSeek-R1-Distill) often mix formats: <function=NAME> followed by a JSON body
+        // ({"command": ...} or {"name": NAME, "arguments": {...}}) instead of <parameter=...> tags. Accept that body.
+        Json j = Json::parse(trim(body), nullptr, false);
+        if (!j.is_discarded() && j.is_object()) {
+            if (j.contains("name") && j["name"] == name && (j.contains("arguments") || j.contains("parameters"))) {
+                Json a = j.contains("arguments") ? j["arguments"] : j["parameters"];
+                if (a.is_string()) a = Json::parse(a.get<std::string>(), nullptr, false);
+                if (!a.is_discarded() && a.is_object()) args = a;
+            } else args = j;
+        }
     }
     call = {{"name", name}, {"arguments", args}};
     return true;

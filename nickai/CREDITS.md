@@ -2,6 +2,7 @@
 
 * **Garlic LLM**: the GPU inference engine that runs on the console, the tokenizer, the compiled GPU kernels and the quantization format. GPL-3.0. This project is a fork/extension and ships a modified copy of the engine inside the console app (`app/` overlay, hooks for memory and fault handling).
 * **Qwen3.5** (Alibaba Qwen): the models, Apache-2.0. Converted weights stay under the model's licence.
+* **Nemotron Labs Dory 2.0 4B** (NVIDIA): the model, OpenMDW 1.1. No weights are included here. Our reference implementation follows the equations as read in the llama.cpp pull request 32766 and shares no code with it.
 * **OpenOrbis PS4 toolchain** and its samples: build tools and the package skeleton. **OpenSSL** (Apache-2.0) for SHA-256. **nlohmann/json** (MIT).
 * **Python packages** in the hub: aiohttp (Apache-2.0), numpy (BSD), gguf (MIT, from llama.cpp).
 * **llama.cpp / GGUF** format documentation, which the importer follows.

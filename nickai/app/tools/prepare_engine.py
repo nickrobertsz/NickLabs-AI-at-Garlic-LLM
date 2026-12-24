@@ -4,14 +4,20 @@ from pathlib import Path
 import hashlib,json
 root=Path(__file__).resolve().parents[2]  # repository root; reference sources are only read
 import os
-GARLIC=Path(os.environ.get('GARLIC_DIR') or next((q for q in (root/'sources/garlic-llm',root.parent,root) if (q/'chat/engine.c').exists()),root/'sources/garlic-llm'))
+GARLIC=Path(os.environ.get('GARLIC_DIR') or next((q for q in (root/'engine',root/'sources/garlic-llm',root.parent,root) if (q/'chat/engine.c').exists()),root/'sources/garlic-llm'))
+ours=Path(__file__).resolve().parents[1]/'engine'   # published layout: only the engine files we changed; Garlic LLM itself is the rest of the repository
+if ours.is_dir() and not os.environ.get('GARLIC_DIR'):
+ import shutil
+ tree=ours.parent/'build/garlic';shutil.rmtree(tree,ignore_errors=True)
+ for d in ('chat','shaders','pc'): shutil.copytree(GARLIC/d,tree/d,ignore=shutil.ignore_patterns('py','*.png','assets','voces*','sce_sys'))
+ shutil.copytree(ours,tree,dirs_exist_ok=True);GARLIC=tree
 src=GARLIC/'chat'
 out=Path(__file__).resolve().parents[1]/'build/engine';out.mkdir(parents=True,exist_ok=True)
 for p in src.glob('engine*'):
  if p.is_file(): (out/p.name).write_bytes(p.read_bytes())
-for name in ['tokenizer.c','tokenizer.h']:(out/name).write_bytes((src/name).read_bytes())
+for name in ['tokenizer.c','tokenizer.h','cp_class.h','state_host.h','conv_disk.h','gpu_blocks.h','asr_lend.h','neo.h','logprob.h']:(out/name).write_bytes((src/name).read_bytes())
 s=(src/'engine.c').read_text()
-a=s.index('static void weights_locate(char* path) {');b=s.index('\nstatic uint8_t* read_file',a)
+a=s.index('static void weights_locate(char* path) {');b=s.index('\n}\n',a)+3
 s=s[:a]+'''extern const char* worker_bundle_root;
 static void weights_locate(char* path) {
     const char* base = strrchr(path, '/');
@@ -21,13 +27,13 @@ static void weights_locate(char* path) {
     strcpy(path, resolved);
 }
 ''' + s[b:]
-# Upstream GPU alloc callers sometimes dereference failure. Do not return a null GPU address.
-s=s.replace('if (off + size > e->mem_size) return 0;', 'if (off > e->mem_size || size > e->mem_size - off) { extern void worker_memory_fatal(void); worker_memory_fatal(); }')
 # Exact, checked edits: never inject a fatal hook after ordinary debug output.
 def once(old, new):
  global s
  assert s.count(old)==1, 'Upstream overlay anchor changed: '+old[:100]
  s=s.replace(old,new,1)
+# Upstream GPU alloc callers sometimes dereference failure. Do not return a null GPU address.
+once('if (off + size > e->mem_size) return 0;', 'if (off > e->mem_size || size > e->mem_size - off) { extern void worker_memory_fatal(void); worker_memory_fatal(); }')
 a=s.index('static void fail(Engine* e, const char* fmt, ...) {')
 b=s.index('\n}\n',a)+2
 failure=s[a:b]
@@ -72,12 +78,12 @@ static int observed_release(off_t off, size_t size) {
 #define SH_START_X''')
 once('            sceKernelReleaseDirectMemory(off, size);\n            continue;',
      '            if (sceKernelReleaseDirectMemory(off, size)) return -1;\n            continue;')
-once('        sceKernelMunmap(addr, size);   // found the largest block; take it again with a 64 MiB margin\n        sceKernelReleaseDirectMemory(off, size);',
+once('        sceKernelMunmap(addr, size);   // found the largest block; take it again with the margin\n        sceKernelReleaseDirectMemory(off, size);',
      '        if (sceKernelMunmap(addr, size)) return -1;\n        if (sceKernelReleaseDirectMemory(off, size)) return -1;')
 once('        if (sceKernelMapDirectMemory(&addr, size, 0x33, 0, off, ALIGN_2MB)) return -1;',
      '        if (sceKernelMapDirectMemory(&addr, size, 0x33, 0, off, ALIGN_2MB)) {\n            sceKernelReleaseDirectMemory(off, size); // no mapped GPU work; release the failed final allocation\n            return -1;\n        }')
 once('    if (load_index(e, dir)) return -1;',
-     '    worker_engine_event("load_index_begin", 0);\n    if (load_index(e, dir)) return -1;\n    worker_engine_event("load_index_ok", 0);\n    worker_engine_event("reserve_garlic_begin", 0);')
+     '    eng_ext_addr = NULL; eng_ext_size = 0; // native uses only its own arena\n    worker_engine_event("load_index_begin", 0);\n    if (load_index(e, dir)) return -1;\n    if (e->t27) { fail(e, "27B disabled in native app"); return -1; }\n    worker_engine_event("load_index_ok", 0);\n    worker_engine_event("reserve_garlic_begin", 0);')
 once('    e->dcb = (uint32_t*)(uintptr_t)gpu_alloc(e, DCB_BYTES);',
      '    worker_engine_event("reserve_garlic_ok", 0);\n    e->dcb = (uint32_t*)(uintptr_t)gpu_alloc(e, DCB_BYTES);')
 once('    if (load_kernels(e, dir)) return -1;',

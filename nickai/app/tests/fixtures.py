@@ -50,7 +50,7 @@ def make_bundle_4b(dst, root, name='qwen3.5-4b-garlic', extra_manifest=None, ext
     """A qwen3.5-4b bundle from the REAL shipped small files (assets_4b/model.idx, assets/kernels.bin, assets/tokenizer.bin) + a sparse placeholder for the
     weights of the exact size the index needs. Returns (bundle dir, trust record). The mock engine never reads weights; the host never hashes them."""
     import struct
-    chat = os.path.join(root, 'sources/garlic-llm/chat'); os.makedirs(dst, exist_ok=True)
+    chat = os.path.join(root, 'engine/chat'); os.makedirs(dst, exist_ok=True)
     shutil.copyfile(os.path.join(chat, 'assets_4b/model.idx'), os.path.join(dst, 'model.idx'))
     for f in ('kernels.bin', 'tokenizer.bin'): shutil.copyfile(os.path.join(chat, 'assets', f), os.path.join(dst, f))
     idx = open(os.path.join(dst, 'model.idx'), 'rb').read(); n = struct.unpack('<I', idx[188:192])[0]; size = 0

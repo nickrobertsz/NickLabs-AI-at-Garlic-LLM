@@ -5,6 +5,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY nlag_hub ./nlag_hub
 COPY assets ./assets
+COPY skills ./skills
 COPY dist ./dist
 RUN useradd -m -u 1000 nlag && mkdir -p /data /import && chown nlag /data
 USER nlag

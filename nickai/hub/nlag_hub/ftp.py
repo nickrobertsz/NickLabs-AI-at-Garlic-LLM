@@ -30,9 +30,12 @@ def probe(console, timeout=5):
     """(ok, detail) - can we log in to the console's FTP server?"""
     try:
         f = connect(console, timeout)
-        f.quit()
+        try:
+            f.quit()
+        except (OSError, EOFError, ftplib.Error):
+            pass   # it logged us in; some servers hang up before they answer QUIT
         return True, 'FTP server answered'
-    except (OSError, ftplib.Error) as exc:
+    except (OSError, EOFError, ftplib.Error) as exc:
         return False, f'{type(exc).__name__}: {exc}'
 
 

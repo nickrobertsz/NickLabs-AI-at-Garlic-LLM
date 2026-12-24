@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const gb = b => b ? (b / 1e9).toFixed(2) + ' GB' : '—';
 const ago = t => { if (!t) return '—'; const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? s + 's ago' : s < 5400 ? Math.round(s / 60) + 'm ago' : Math.round(s / 3600) + 'h ago'; };
-const VIEWS = ['consoles', 'models', 'playground', 'agents', 'logs', 'settings'];
+const VIEWS = ['consoles', 'cluster', 'models', 'playground', 'agents', 'logs', 'settings'];
 let S = null, ollama = null, notice = '', lastLog = '';
 const sel = {};   // per-console model choice in the cards
 
@@ -29,6 +29,7 @@ function route() {
   for (const a of document.querySelectorAll('#tabs a')) a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + v), a.ariaCurrent = a.getAttribute('href') === '#' + v ? 'page' : null;
   if (v === 'models' && !ollama) loadOllama();
   if (v === 'logs') loadLogs();
+  if (v === 'cluster') refreshCluster();
   render();
 }
 addEventListener('hashchange', route);
@@ -36,6 +37,7 @@ const view = () => location.hash.slice(1) || 'consoles';
 
 // ------------------------------------------------------------------ state
 async function refresh() {
+  if (view() === 'cluster') refreshCluster();
   try { S = await api('/hub/v1/state'); } catch (e) { $('subtitle').textContent = 'Cannot reach the hub: ' + e.message; return; }
   render();
 }
@@ -43,6 +45,53 @@ function render() {
   if (!S) return;
   $('subtitle').textContent = `${S.consoles.length} console(s) · ${S.app} ${S.version}`;
   renderConsoles(); if (view() === 'models') renderModels(); if (view() === 'playground') renderPlayground(); if (view() === 'agents') renderAgents(); if (view() === 'settings') renderSettings();
+}
+
+let clusterRequest = false;
+async function refreshCluster() {
+  if (clusterRequest) return;
+  clusterRequest = true;
+  try {
+    const data = await api('/cluster');
+    const nodes = new Map(data.consoles.map(n => [n.id, n]));
+    const active = new Set(Object.values(data.groups).flatMap(g => g.active.flatMap(a => a.stages)));
+    const health = n => !n?.online ? 'Offline' : n.quarantined ? 'Quarantined' : 'Online';
+    const rows = data.consoles.map(n => `<tr><th scope="row">${esc(n.id)}</th><td>${esc(n.role)}</td>
+      <td>${esc(n.loaded || '—')}</td><td>${esc(n.gpu_arena_mib)} MiB</td><td>${health(n)}</td>
+      <td>${active.has(n.id) || n.busy ? 'Busy' : '—'}</td></tr>`).join('');
+    $('cluster-consoles').innerHTML = rows ? `<table><thead><tr><th>Console</th><th>Role</th><th>Loaded model</th>
+      <th>GPU arena</th><th>Health</th><th>Activity</th></tr></thead><tbody>${rows}</tbody></table>` : 'No consoles discovered.';
+    $('cluster-groups').innerHTML = Object.entries(data.groups).map(([model, group]) => {
+      const configured = data.config.groups[model] || group.replicas.map(chain => chain.map(id => [id]));
+      const chains = configured.map((slots, index) => {
+        const stages = slots.map((slot, stage) => {
+          const members = (Array.isArray(slot) ? slot : [slot]).map(id => {
+            const n = nodes.get(id);
+            let state = health(n);
+            if (state === 'Online') {
+              const installed = n.models.some(m => m.name === model);
+              const compatible = slots.length === 1 && n.role === 'single' ||
+                n.role === 'stage' && n.stage_port && (n.stage_index == null || n.stage_index === stage);
+              state = !installed ? 'Model missing' : !compatible ? 'Stage unavailable' : 'Ready';
+            }
+            return `${esc(id)} <span class="badge ${state === 'Ready' ? 'ok' : 'warn'}">${state}</span>`;
+          });
+          return `<li>${members.join(' / ')}</li>`;
+        }).join('');
+        return `<h4>Chain ${index + 1}</h4><ol class="stage-list">${stages}</ol>`;
+      }).join('');
+      const waiting = Object.entries(group.queued).map(([agent, count]) => `${esc(agent)} ×${esc(count)}`);
+      const running = group.active.map(a => `${esc(a.agent)} (${a.stages.map(esc).join(' → ')})`);
+      return `<article class="card"><h3>${esc(model)}</h3>${chains || '<p>No available chains</p>'}
+        ${running.length ? '<p>Running · ' + running.join(', ') + '</p>' : ''}
+        <p>Waiting · ${waiting.join(', ') || 'None'}</p></article>`;
+    }).join('') || '<p>No model groups.</p>';
+  } catch (err) {
+    $('cluster-consoles').textContent = 'Cluster unavailable · ' + err.message;
+    $('cluster-groups').replaceChildren();
+  } finally {
+    clusterRequest = false;
+  }
 }
 
 function consoleCard(c) {
@@ -53,7 +102,7 @@ function consoleCard(c) {
   const line = off ? esc(c.error || 'not reachable: is the app running on the console?') : p ? (p.action === 'load' ? `Loading ${esc(p.model)}… (a switch restarts the app first; up to 2 minutes)` : 'Unloading… the app restarts to free the GPU') :
     c.loaded ? `Loaded: <b>${esc(c.loaded)}</b>${c.tokens_per_second ? ' · ' + Number(c.tokens_per_second).toFixed(1) + ' tok/s' : ''} · GPU ${gb(c.gpu_reserved_bytes)}` : 'No model loaded: GPU memory is free.';
   const ag = c.agents || {};
-  const agents = ag.speaking ? `<p class="muted">Speaking: <b>${esc(ag.speaking)}</b>${Object.keys(ag.queued || {}).length ? ' · waiting: ' + Object.entries(ag.queued).map(([a, n]) => esc(a) + ' ×' + n).join(', ') : ''}</p>` : '';
+  const agents = ag.speaking ? `<p class="muted">Speaking: <b>${esc(ag.speaking)}</b>${Object.keys(ag.queued || {}).length ? ' · model queue: ' + Object.entries(ag.queued).map(([a, n]) => esc(a) + ' ×' + n).join(', ') : ''}</p>` : '';
   const opts = c.models.map(m => `<option value="${esc(m.name)}"${m.name === chosen ? ' selected' : ''}>${esc(m.name)}${m.size ? ' · ' + gb(m.size) : ''}${m.loaded ? ' · loaded' : ''}</option>`).join('');
   return `<div class="card" data-console="${esc(c.id)}"><h3><span>${esc(c.name)} <small class="muted">${esc(c.host)}</small></span>${state}</h3><p class="muted">${line}</p>${agents}
   <div class="row"><label>Model<select data-sel="${esc(c.id)}"${busy || off ? ' disabled' : ''}>${opts}</select></label>
@@ -127,7 +176,7 @@ function renderModels() {
 // ------------------------------------------------------------------ agents
 function renderAgents() {
   $('agent-cards').innerHTML = S.consoles.map(c => { const a = c.agents || {}; return `<div class="card"><h3>${esc(c.name)}<span class="badge ${a.speaking ? 'ok' : ''}">${a.speaking ? 'speaking' : 'quiet'}</span></h3><p class="muted">${c.loaded ? esc(c.loaded) : 'no model'}</p>
-    <p>${a.speaking ? `<b>${esc(a.speaking)}</b> has been speaking for ${a.speaking_for_s}s` : 'Nobody is speaking.'}</p><p class="muted">Waiting: ${Object.keys(a.queued || {}).length ? Object.entries(a.queued).map(([k, n]) => esc(k) + ' ×' + n).join(', ') : 'nobody'}</p></div>`; }).join('') || '<p class="muted">Add a console first.</p>';
+    <p>${a.speaking ? `<b>${esc(a.speaking)}</b> has been speaking for ${a.speaking_for_s}s` : 'Nobody is speaking.'}</p><p class="muted">Model queue: ${Object.keys(a.queued || {}).length ? Object.entries(a.queued).map(([k, n]) => esc(k) + ' ×' + n).join(', ') : 'nobody'}</p></div>`; }).join('') || '<p class="muted">Add a console first.</p>';
   const seen = Object.entries(S.agents.seen).sort((x, y) => y[1].last - x[1].last);
   $('agent-table').innerHTML = seen.length ? `<table><thead><tr><th>Agent</th><th>Console</th><th>Requests</th><th>Last request</th></tr></thead><tbody>${seen.map(([a, v]) => `<tr><td>${esc(a)}</td><td>${esc(v.console)}</td><td>${v.requests}</td><td>${ago(v.last)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No agent has spoken yet.</p>';
 }

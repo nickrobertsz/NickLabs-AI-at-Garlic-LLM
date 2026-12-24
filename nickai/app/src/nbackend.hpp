@@ -25,11 +25,13 @@ struct ModelInfo {
 struct Turn { std::string role, content; };
 enum class Piece { Answer, Think };
 struct GenOpts {
+    std::function<uint32_t(const uint32_t*, uint32_t, uint32_t, float, uint32_t)> stage_step;
     float temperature = 0.7f;
     uint32_t seed = 0;
     int max_tokens = 1024;       // hard cap on generated tokens (<=0 resolved by API layer)
     uint32_t num_ctx = 0;        // requested context (0 = configured default)
     bool think = false;
+    int loops = 0;               // Dory 2.0: passes through its middle block, 1..4 (0 = the configured default)
     int think_budget = 1024;     // max reasoning tokens before the closing sentence is forced
 };
 struct GenStats {
@@ -51,5 +53,10 @@ struct NativeBackend {
     virtual GenStats generate(const std::vector<Turn>* chat, const std::string* raw, const GenOpts& o,
                               const std::function<bool()>& cancelled, const EmitFn& emit) = 0;
     virtual int count_tokens(const std::string& text) = 0;
+    virtual Json stage_info() { throw NativeError(503, "stage_unavailable", "no resident stage"); }
+    virtual void stage_reset() {}
+    virtual void stage_run(const uint32_t*, const float*, float*, uint32_t, uint32_t, float, uint32_t, uint32_t*) {
+        throw NativeError(503, "stage_unavailable", "no resident stage");
+    }
     virtual Json telemetry() = 0;
 };

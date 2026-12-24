@@ -33,6 +33,7 @@ It has two parts:
 * **Many agents on one model.** Consoles speak in parallel. One console speaks for one agent at a time, and waiting agents are served round-robin so no agent starves another. An agent stays on its console to keep its conversation warm in that console's cache. See [AGENTS.md](nickai/docs/AGENTS.md).
 * **Your Ollama models, no re-download.** `qwen3.5` models already on your computer are converted to the console format and sent to the console you choose. The hub can also download models from the Ollama registry or HuggingFace.
 * **Load, unload and switch models** from the dashboard, the terminal or the API.
+* **NVIDIA Dory 2.0 4B on one PS4**, with 1 to 4 thinking passes chosen per request: 45.6 tokens/s with one pass, 32.7 with two. Tested with a text of 175,768 tokens. [How it works](nickai/docs/DORY.md).
 * **Permanent logs** on your computer (console system log, app journals, crash dumps, hub events). A one-click **support bundle** hides IP and MAC addresses, tokens, account ids and your home folder.
 * **Optional keys.** You can give each tool its own key, or a key that always speaks as one agent. You can also require keys on a shared network.
 * **One launcher.** `./launch.sh` (Linux and macOS) or `launch.bat` (Windows) checks Docker, starts the hub, finds your Ollama models and your consoles, sends the app to them and opens the dashboard.
@@ -78,7 +79,7 @@ The full list, including Qwen3.5, the OpenOrbis toolchain, OpenSSL and the Pytho
 
 **Not supported (known limits):**
 
-* One model per console, at most about 4.6 GB of weights. Qwen3.5 only, with a 16K-token context.
+* One model per console, at most about 4.6 GB of weights. Qwen3.5 and Dory 2.0 4B only. The Qwen models have a 16K-token context by default.
 * Qwen3.5-0.8B and 2B do not fit the console's tile layout. 27B and larger need more memory than one console has. Splitting one model across several consoles is not implemented yet; [LARGE-MODELS.md](nickai/docs/LARGE-MODELS.md) explains what it would take.
 * Sampling supports temperature and seed only. No embeddings. A console answers one request at a time.
 

@@ -84,7 +84,12 @@ class Registry:
                 raise RegistryError(f'{key} out of range')
             ports[key] = v
         name = str(c.get('name') or cid).strip()[:60]
-        return {'id': cid, 'name': name, 'host': host, **ports, 'added': c.get('added') or int(time.time())}
+        clean = {'id': cid, 'name': name, 'host': host, **ports, 'added': c.get('added') or int(time.time())}
+        if 'beacon_id' in c:
+            if not isinstance(c['beacon_id'], str) or not ID_RE.fullmatch(c['beacon_id']):
+                raise RegistryError('invalid beacon ID')
+            clean['beacon_id'] = c['beacon_id']
+        return clean
 
     def list(self):
         with self.lock:
@@ -121,7 +126,7 @@ class Registry:
             cur = self.items.get(cid)
             if not cur:
                 raise RegistryError('unknown console')
-            merged = {**cur, **{k: v for k, v in (changes or {}).items() if k in ('name', 'host', 'api_port', 'ftp_port', 'klog_port')}, 'id': cid}
+            merged = {**cur, **{k: v for k, v in (changes or {}).items() if k in ('name', 'host', 'api_port', 'ftp_port', 'klog_port', 'beacon_id')}, 'id': cid}
             self.items[cid] = self._clean(merged, current=cur)
             self._save()
             return dict(self.items[cid])

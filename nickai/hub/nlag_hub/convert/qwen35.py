@@ -195,12 +195,19 @@ def model_idx(meta, name):
         flags |= 1
     if t['embed'].get('fmt') == 'q4row':
         flags |= 2
+    layers = len(c['layer_types'])
+    if layers != c['num_hidden_layers'] or not 1 <= layers <= 128:
+        raise ValueError('invalid PMQ5 layer count')
+    if layers > 32:
+        flags |= 8
     rp = c['rope_parameters']
     rope_dim = int(c['head_dim'] * rp.get('partial_rotary_factor', 1.0))
     path = f'/data/{name}.bin'.encode()
     head = struct.pack('<4s10I2f128sQI', b'PMQ5', c['num_hidden_layers'], c['hidden_size'], c['intermediate_size'], c['num_attention_heads'], c['num_key_value_heads'],
                        c['head_dim'], c['vocab_size'], MAX_SEQ, 248046, 248044, c['rms_norm_eps'], rp['rope_theta'], path, meta.get('gpu_size', meta['size']), len(order))
-    head += struct.pack('<8I', c['linear_num_key_heads'], c['linear_num_value_heads'], c['linear_key_head_dim'], c['linear_value_head_dim'], rope_dim, mask, 248045, flags)
+    head += struct.pack('<8I', c['linear_num_key_heads'], c['linear_num_value_heads'], c['linear_key_head_dim'], c['linear_value_head_dim'], rope_dim, mask & 0xffffffff, 248045, flags)
+    for bit in range(32, layers, 32):
+        head += struct.pack('<I', (mask >> bit) & 0xffffffff)
     recs = []
     for k in order:
         e = t[k]

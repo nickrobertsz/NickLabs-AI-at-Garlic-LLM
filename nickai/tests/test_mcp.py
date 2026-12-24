@@ -32,7 +32,14 @@ class Protocol(unittest.TestCase):
         self.assertEqual(r[0]["result"]["serverInfo"]["name"], "nlag-twoway")
         names = {t["name"] for t in r[1]["result"]["tools"]}
         self.assertEqual(names, {"fleet_status", "fleet_chat", "read_file", "search",
-                                 "ledger_append", "ledger_query"})
+                                 "ledger_append", "ledger_query", "skills_list", "skill_load"})
+
+    def test_starts_as_a_file(self):
+        import subprocess
+        f = Path(__file__).resolve().parents[1] / 'hub/nlag_hub/mcp.py'
+        ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "skills_list", "arguments": {"task": "find the first error in this compiler log"}}}
+        out = subprocess.run([sys.executable, str(f)], input=json.dumps(ask) + "\n", capture_output=True, text=True, timeout=60)
+        self.assertIn('log-analysis', out.stdout, out.stderr)
 
     def test_unknown_method(self):
         r = drive([{"jsonrpc": "2.0", "id": 9, "method": "nope"}])

@@ -30,6 +30,8 @@ inline void crumb(const char* s) {
     crumb_lock.clear(std::memory_order_release);
 }
 inline const char* stage = "entry";
+// Set only while a trial slot runs: a fatal signal then returns to the installed package instead of closing the app.
+inline void (*on_fatal)() = nullptr;
 inline void raw(const char* s, size_t n) {
 #ifdef __ORBIS__
     sceKernelDebugOutText(0, "%.*s", int(n), s);   // never use diagnostic text as a format
@@ -80,6 +82,7 @@ inline void fatal_signal(int signo) {
     b[19] = char('0' + signo / 100 % 10); b[20] = char('0' + signo / 10 % 10); b[21] = char('0' + signo % 10);
     if (fd >= 0) { (void)!write(fd, b, sizeof b - 1); (void)!write(fd, "NLN01 crumb=", 12); (void)!write(fd, crumb_buf, strlen(crumb_buf)); (void)!write(fd, "\n", 1); fsync(fd); }
     (void)!write(STDERR_FILENO, b, sizeof b - 1);
+    if (on_fatal) on_fatal();
 }
 // std::terminate (an exception nobody caught, a joinable thread destroyed...): say which exception, then park this thread (the HTTP server's other
 // threads keep answering, which keeps the journal and /native/status reachable for diagnosis) instead of aborting the whole app.
@@ -97,9 +100,10 @@ inline void install_terminate() {
     });
 }
 inline void handlers() {
-#ifdef __ORBIS__
+#ifndef __ORBIS__
+    if (!getenv("NATIVE_HOST_APP0")) return;   // host: only the slot tests
+#endif
     struct sigaction a{}; a.sa_handler = fatal_signal; sigemptyset(&a.sa_mask); a.sa_flags = SA_RESETHAND;
     for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGSYS, SIGABRT, SIGFPE}) { int rc = sigaction(s, &a, nullptr); record("sigaction", rc, rc ? errno : 0); }
-#endif
 }
 }

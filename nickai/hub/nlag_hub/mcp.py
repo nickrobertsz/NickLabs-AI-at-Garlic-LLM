@@ -24,6 +24,12 @@ Run:  python3 -m nlag_hub.mcp         (or add to an MCP client's server list)
 """
 import json, os, re, ssl, sys, time, urllib.request
 
+try:
+    from . import skills
+except ImportError:   # started as a file: python3 nlag_hub/mcp.py
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from nlag_hub import skills
+
 # Config is read from the environment per call, so one process can be reconfigured
 # and tests can set env without reimporting.
 def _url():       return os.environ.get('NLAG_URL', 'http://127.0.0.1:8080').rstrip('/')
@@ -74,8 +80,9 @@ def t_fleet_chat(a):
     dm = _def_model()
     model = a.get('model') or (f"{a['console']}/{dm}" if a.get('console') else dm)
     sysmsg, prompt, mx = a.get('system'), a['prompt'], int(a.get('max_tokens', 800))
+    extra = {'skills': a['skills']} if a.get('skills') else {}
     if a.get('pathway', 'openai') == 'anthropic':
-        body = {'model': model, 'max_tokens': mx, 'messages': [{'role': 'user', 'content': prompt}]}
+        body = {'model': model, 'max_tokens': mx, 'messages': [{'role': 'user', 'content': prompt}], **extra}
         if sysmsg:
             body['system'] = sysmsg
         key = _api_key()
@@ -83,7 +90,7 @@ def t_fleet_chat(a):
         text = ''.join(b.get('text', '') for b in r.get('content', []))
     else:
         msgs = ([{'role': 'system', 'content': sysmsg}] if sysmsg else []) + [{'role': 'user', 'content': prompt}]
-        r = _http('/v1/chat/completions', {'model': model, 'max_tokens': mx, 'messages': msgs})
+        r = _http('/v1/chat/completions', {'model': model, 'max_tokens': mx, 'messages': msgs, **extra})
         text = r['choices'][0]['message']['content']
     return {'model': r.get('model'), 'text': text}
 
@@ -143,12 +150,34 @@ def t_ledger_query(a):
     return rows[-int(a.get('limit', 50)):]
 
 
+def t_skills_list(a):
+    found, _ = skills.discover(cli=True)
+    if a.get('task'):
+        found = {n: found[n] for n in skills.choose(found, a['task'], 5)}
+    return [{k: v for k, v in s.info().items() if k in ('name', 'description', 'version')} for s in found.values()]
+
+
+def t_skill_load(a):
+    found, _ = skills.discover(cli=True)
+    if a['name'] not in found:
+        raise skills.SkillError(f"unknown skill {a['name']!r}")
+    s = found[a['name']]
+    if a.get('file'):
+        return s.read(a['file'], a.get('offset', 0), a.get('max_bytes', 8000))
+    return {**s.info(), 'files': s.files(), 'instructions': s.body}
+
+
 TOOLS = [
+    ('skills_list', 'List installed skills (name and one line each), or only those that fit a task.',
+     {'type': 'object', 'properties': {'task': {'type': 'string'}}}, t_skills_list),
+    ('skill_load', 'Read the instructions of one skill, or one of its reference files. Scripts are returned as text and never run.',
+     {'type': 'object', 'properties': {'name': {'type': 'string'}, 'file': {'type': 'string'}, 'offset': {'type': 'integer'},
+                                       'max_bytes': {'type': 'integer'}}, 'required': ['name']}, t_skill_load),
     ('fleet_status', 'List consoles/models the hub can route to.', {'type': 'object', 'properties': {}}, t_fleet_status),
     ('fleet_chat', 'Run inference on a PS4 console through the hub (forward direction).',
      {'type': 'object', 'properties': {
-         'prompt': {'type': 'string'}, 'system': {'type': 'string'},
-         'console': {'type': 'string', 'description': 'console id, e.g. native-fat; omit to let the hub route'},
+         'prompt': {'type': 'string'}, 'system': {'type': 'string'}, 'skills': {'type': 'string', 'description': 'skill names, comma separated, or auto'},
+         'console': {'type': 'string', 'description': 'console id, e.g. ps4-1; omit to let the hub route'},
          'model': {'type': 'string'}, 'pathway': {'type': 'string', 'enum': ['openai', 'anthropic']},
          'max_tokens': {'type': 'integer'}}, 'required': ['prompt']}, t_fleet_chat),
     ('read_file', 'Read a file under an allow-listed root (reverse direction).',
