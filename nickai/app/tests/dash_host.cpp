@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Draws and checks the dashboard on a PC: dash_host PACK check PART | dash_host PACK png OUT_DIR
+// Draws and checks the dashboard on a PC: dash_host PACK check PART | dash_host PACK png OUT_DIR | dash_host PACK play OUT_DIR
 #include "ndash.hpp"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #pragma clang diagnostic push
@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <functional>
 #include <set>
+#include <chrono>
 static int bad = 0;
 #define FAIL(...) do { if (++bad <= 6) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static std::vector<std::pair<std::string, Dash>> scenes() {
@@ -78,7 +79,7 @@ static void check(const std::string& p) {
     if (p == "log") order();
     for (auto& [n, d] : scenes()) {
         const char* c = n.c_str(); (void)c;
-        if (p == "header") { auto t = panel(c, 40, 28, 1840, 84, [&] { draw_header(canvas, d, 40, 28, 1840, 84); }); NEED("NickLabs AI"); NEED(d.address); NEED(d.build); NEED(duration(d.now)); if (d.model.empty()) NEED("No model loaded"); else NEED(d.model); if (d.soc_c) NEED("64"); else NOT("0 °C"); }
+        if (p == "header") { auto t = panel(c, 40, 28, 1360, 84, [&] { draw_header(canvas, d, 40, 28, 1360, 84); }); NEED("NickLabs AI"); NEED(d.address); NEED(d.build); NEED(duration(d.now)); if (d.model.empty()) NEED("No model loaded"); else NEED(d.model); if (d.soc_c) NEED("64"); else NOT("0 °C"); }
         if (p == "activity") {
             const std::string ph = d.phase == 2 ? "Sautéing..." : ""; auto t = panel(c, 40, 136, 1360, 300, [&] { draw_activity(canvas, d, ph, 40, 136, 1360, 300); });
             if (!d.problem.empty()) { NEED("Problem"); NEED("The graphics chip"); } else if (d.model.empty()) NEED("No model loaded"); else NEED(d.phase == 0 ? "Ready" : d.phase == 1 ? "Reading" : d.phase == 2 ? "Thinking" : "Writing");
@@ -90,10 +91,24 @@ static void check(const std::string& p) {
         if (p == "mood") { int m = mood(d), w = !d.problem.empty() ? 3 : d.phase == 3 ? 1 : 0; if (n == "reading") w = 0; if (m != w) FAIL("scene %s: mood is %d, expected %d", c, m, w); if (n == "writing") { Dash h = d; h.soc_c = 88; if (mood(h) != 2) FAIL("chip at 88 degrees: mood is %d, expected 2", mood(h)); h.problem = "x"; if (mood(h) != 3) FAIL("a problem must win over heat: mood is %d, expected 3", mood(h)); } }
     }
 }
+// plays every scene at 30 pictures a second: the figures move, stay in their box, and nothing is out of range (run with the sanitizers)
+static void figures(const char* out) {
+    auto& p = art.play; Dash d = scenes()[1].second; double t = 5; const char* names[] = {"football", "tennis", "dance", "chat", "idea", "book", "sleep", "hot", "alarm"};
+    for (int k = 0; k < Play::KINDS; k++) {
+        d.phase = k == Play::BOOK ? 1 : 0; d.prompt = 9000; d.read = 4100; d.soc_c = k == Play::HOT ? 88 : 60; d.problem = k == Play::ALARM ? "x" : ""; p.begin(k); std::vector<uint32_t> old; int still = 0, n = out ? 1500 : 5400, shots = 0; auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; i++) { t += 1 / 30.; p.until = t + 9; p.draw(d, t, mood(d)); if (p.kind != k) { FAIL("%s: the scene changed by itself", names[k]); return; } if (i % 15 == 0 && !out) { if (old == p.c.px) still++; old = p.c.px; } if (out && i % 25 == 20 && shots < 24) { char f[200]; snprintf(f, sizeof f, "%s/%s-%02d.jpg", out, names[k], shots++); std::vector<uint8_t> o(Play::W * Play::H * 3); for (size_t j = 0; j < p.c.px.size(); j++) { o[j * 3] = p.c.px[j] >> 16; o[j * 3 + 1] = p.c.px[j] >> 8; o[j * 3 + 2] = p.c.px[j]; } stbi_write_jpg(f, Play::W, Play::H, 3, o.data(), 88); } }
+        if (still > 2) FAIL("%s: the picture stood still %d times", names[k], still); if (p.bits.size() > 300) FAIL("%s: too much confetti", names[k]);
+        printf("%s %.2f ms a picture\n", names[k], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / n);
+    }
+    if (out) return; std::set<int> seen; Dash e = scenes()[1].second; e.soc_c = 60; for (int i = 0; i < 40; i++) { p.until = 0; t += .1; const int was = p.kind; p.draw(e, t, mood(e)); if (p.kind == was) FAIL("the same scene twice in a row"); seen.insert(p.kind); } if (seen.size() < 6) FAIL("only %zu different scenes in 40 choices", seen.size());
+    e.problem = "x"; p.draw(e, t += .1, mood(e)); if (p.kind != Play::ALARM) FAIL("a problem must show the alarm at once"); e.problem.clear(); e.soc_c = 90; p.draw(e, t += .1, mood(e)); if (p.kind != Play::HOT) FAIL("heat must show at once"); e.soc_c = 60; p.draw(e, t += .1, mood(e)); if (p.kind == Play::HOT) FAIL("the heat scene must end when it is cool again");
+}
 int main(int argc, char** argv) {
     if (argc < 4) return 2;
-    FILE* f = fopen(argv[1], "rb"); if (!f) return 2; std::vector<uint8_t> b(8u << 20); b.resize(fread(b.data(), 1, b.size(), f)); fclose(f); Pack pack{b.data(), b.size()}; art.load(pack, canvas);
-    if (!canvas.regular.ok || !canvas.bold.ok || !art.back.w || !art.face[3][15].w || !art.blink[0].w) { printf("the pack is incomplete\n"); return 2; }
+    FILE* f = fopen(argv[1], "rb"); if (!f) return 2; std::vector<uint8_t> b(8u << 20); b.resize(fread(b.data(), 1, b.size(), f)); fclose(f); Pack pack{b.data(), b.size()}; art.load(pack, canvas, 7);
+    if (!canvas.regular.ok || !canvas.bold.ok || !art.back.w || !art.play.ok) { printf("the pack is incomplete\n"); return 2; }
+    if (std::string(argv[2]) == "play") { figures(argv[3]); return 0; }
+    if (std::string(argv[2]) == "check" && std::string(argv[3]) == "figures") { figures(nullptr); printf(bad ? "%d problems\n" : "PASS %d\n", bad); return bad ? 1 : 0; }
     if (std::string(argv[2]) == "check") { check(argv[3]); printf(bad ? "%d problems\n" : "PASS %d\n", bad); return bad ? 1 : 0; }
-    for (auto& [n, d] : scenes()) { draw_dashboard(canvas, d, art); std::vector<uint8_t> o(1920 * 1080 * 3); for (size_t i = 0; i < canvas.px.size(); i++) { o[i * 3] = canvas.px[i] >> 16; o[i * 3 + 1] = canvas.px[i] >> 8; o[i * 3 + 2] = canvas.px[i]; } stbi_write_png((std::string(argv[3]) + "/" + n + ".png").c_str(), 1920, 1080, 3, o.data(), 1920 * 3); }
+    for (auto& [n, d] : scenes()) { for (int i = 0; i < 70; i++) art.play.draw(d, d.now - 2.4 + i / 30., mood(d)); draw_dashboard(canvas, d, art); std::vector<uint8_t> o(1920 * 1080 * 3); for (size_t i = 0; i < canvas.px.size(); i++) { o[i * 3] = canvas.px[i] >> 16; o[i * 3 + 1] = canvas.px[i] >> 8; o[i * 3 + 2] = canvas.px[i]; } stbi_write_png((std::string(argv[3]) + "/" + n + ".png").c_str(), 1920, 1080, 3, o.data(), 1920 * 3); }
 }

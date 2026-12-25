@@ -1,9 +1,9 @@
 {
   "title_id": "NLNA00001",
   "content_id": "IV0000-NLNA00001_00-NICKLABSNATIVE01",
-  "version": "00.17",
+  "version": "00.18",
   "pkg": "IV0000-NLNA00001_00-NICKLABSNATIVE01.pkg",
-  "size": 20054016,
-  "sha256": "65da6904797313196ebd30259e6fb0566f1886ff000528be4579aa6d8b2f02ab",
-  "eboot_sha256": "39c716d0b2caddd84b9c2f01e37a03fbb2b3b2a4642fe859cc5a6491c7d80dd7"
+  "size": 18153472,
+  "sha256": "6156dc8130a4ba2b05fd685762d0b34ca2fc47cefe84859b5864037daf6c0aaa",
+  "eboot_sha256": "68e3085c079ddccfe897fe6788c3c8a92953e76653093dff765223fa0eabfe03"
 }

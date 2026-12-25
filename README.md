@@ -72,9 +72,9 @@ The full list, including Qwen3.5, the OpenOrbis toolchain, OpenSSL and the Pytho
 **Verified by the author:**
 
 * The Linux Docker flow on a clean machine: build, start, network detection, automatic console registration, and chat through the hub.
-* The features up to app 00.06 on **two real PS4 consoles**. What is new in 00.17 (Garlic LLM 1.23, Dory, the picture on the TV, 24K for the 9B) on **one** standard PS4.
-* The program inside package 00.17 ran those tests through the app's update slot. The package file itself passed the package tool's checks but has not been installed on a console yet.
-* The hub tests (57 tests, also run by CI on every push) and the console app's host tests in this fork layout.
+* The features up to app 00.06 on **two real PS4 consoles**. What came with 00.17 and 00.18 (Garlic LLM 1.23, Dory, the picture on the TV with Labito and Garlico, 24K for the 9B) on **one** standard PS4.
+* The program inside package 00.18 ran those tests through the app's update slot. The package file itself passed the package tool's checks but has not been installed on a console yet.
+* The hub tests (58 tests, also run by CI on every push) and the console app's host tests in this fork layout.
 
 **Not tested yet. Reports are welcome, so please attach the support bundle from Dashboard → Logs:**
 

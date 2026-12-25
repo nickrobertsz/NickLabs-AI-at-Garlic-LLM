@@ -63,10 +63,17 @@ class LineSplitter:
 class DailyFile:
     """Append-only text file named <prefix>-YYYYMMDD.log (UTC), rotating at midnight, flushed on every write."""
     def __init__(self, directory, prefix):
-        self.dir = pathlib.Path(directory); self.prefix = prefix; self.day = None; self.f = None; self.lock = threading.Lock()
+        self.dir = pathlib.Path(directory); self.prefix = prefix; self.day = None; self.f = None; self.closed = False; self.lock = threading.Lock()
+
+    def close(self):
+        """Final: a thread that is still finishing must not open the file again."""
+        with self.lock:
+            self.closed = True
+            if self.f: self.f.close(); self.f = None
 
     def write(self, line):
         with self.lock:
+            if self.closed: return
             day = now().strftime('%Y%m%d')
             if day != self.day or self.f is None:
                 if self.f: self.f.close()
@@ -84,9 +91,7 @@ class Console:
         self.lock = threading.Lock()
 
     def close(self):
-        for d in (self.klog, self.events):
-            with d.lock:
-                if d.f: d.f.close(); d.f = None
+        for d in (self.klog, self.events): d.close()
 
     def mark(self, text, klog=True):
         line = f'{stamp()} #### {text}'; self.events.write(line)
@@ -206,6 +211,7 @@ class Console:
     def api_loop(self):
         up = None; sig = None; path = self.dir / 'api.jsonl'
         def rec(**kw):
+            if self.stop.is_set(): return
             with open(path, 'a') as f: f.write(json.dumps({'t': stamp(), **kw}) + '\n')
         while not self.stop.is_set():
             status = None
@@ -286,6 +292,7 @@ class Capture:
 
     def close(self):
         self.stop.set()
+        if self.thread: self.thread.join(3)          # it could still be adding a console
         for c in self.consoles.values():
             c.stop.set()
             c.close()

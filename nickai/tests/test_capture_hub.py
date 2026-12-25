@@ -12,7 +12,7 @@ os.environ['NLAG_CAPTURE'] = '0'
 os.environ['NLAG_DISCOVERY'] = '0'   # tests must never scan the real network or register real consoles
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hub'))
 from nlag_hub import core  # noqa: E402
-from nlag_hub.capture import Capture  # noqa: E402
+from nlag_hub.capture import Capture, Console  # noqa: E402
 
 
 class FakeKlog:
@@ -90,6 +90,13 @@ class CaptureTests(unittest.TestCase):
         self.cap.start()
         self.assertTrue(wait(lambda: 'another program is reading' in (self.cap.status().get('ps4-1', {}).get('klog_error') or ''), 15))
         k.close()
+
+    def test_nothing_is_written_after_closing(self):
+        c = Console('ps4-9', '127.0.0.1', core.DATA / 'logs')
+        c.mark('before'); c.stop.set(); c.close()
+        for f in c.dir.iterdir(): f.unlink()
+        c.mark('a thread that was still finishing')
+        self.assertEqual(list(c.dir.iterdir()), [])
 
     def test_prune_by_age_and_size(self):
         d = core.DATA / 'logs' / 'ps4-1'; d.mkdir(parents=True)

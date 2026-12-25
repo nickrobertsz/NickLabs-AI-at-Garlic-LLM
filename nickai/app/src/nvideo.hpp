@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The PS4 side of the dashboard: opens the screen, collects the numbers, draws ten times a second. A failure here only
+// The PS4 side of the dashboard: opens the screen, collects the numbers, draws the panels five and the figures up to thirty times a second. A failure here only
 // switches the screen off: it is written to the log and never stops the server.
 #pragma once
 #include "ndash.hpp"
@@ -66,14 +66,17 @@ inline void run(napi::Api& api, NativeBackend& be, const NativeConfig& cfg) {
     auto canvas = std::make_unique<Canvas>(W, H); auto art = std::make_unique<Art>(); art->load(pack, *canvas);
     Dash d; d.build = NATIVE_BUILD; d.version = NATIVE_VERSION; Meter m; int slow = 0;
     api.log.add("INFO", "screen on, free memory " + std::to_string(nflex::free_mib()) + " MiB");
+    double panels = -9, spent = 0; int fresh = 0, count = 0, wait = 33;
     for (;;) {
-        const double t0 = nclock::mono_s(); collect(d, api, be, cfg, m); draw_dashboard(*canvas, d, *art);
-        std::memcpy(s.fb[s.cur], canvas->px.data(), size_t(W) * H * 4);
-        const double cost = nclock::mono_s() - t0; if (cost > .08 && ++slow == 20) api.log.add("WARN", "screen: a picture takes " + std::to_string(int(cost * 1000)) + " ms");
+        const double t0 = nclock::mono_s(); if (t0 - panels >= .2) { panels = t0; collect(d, api, be, cfg, m); draw_panels(*canvas, d, *art); fresh = 2; }
+        if (fresh > 0) { fresh--; std::memcpy(s.fb[s.cur], canvas->px.data(), size_t(W) * H * 4); }   // both pictures get the new panels
+        art->play.draw(d, t0, mood(d)); art->play.show(s.fb[s.cur], W, PLAY_X, PLAY_Y, art->under);
+        const double cost = nclock::mono_s() - t0; spent += cost;
+        if (++count == 300) { const int ms10 = int(spent / count * 10000); if (!slow++ || ms10 > 400) { if (slow < 4) api.log.add("INFO", "screen: a picture takes " + std::to_string(ms10 / 10) + "." + std::to_string(ms10 % 10) + " ms"); } wait = ms10 > 400 ? 100 : 33; count = 0; spent = 0; }   // too slow: fewer pictures, never slower answers
         int rc = sceVideoOutSubmitFlip(s.handle, s.cur, ORBIS_VIDEO_OUT_FLIP_VSYNC, s.frame); if (rc < 0) { api.log.add("WARN", "screen off: flip " + std::to_string(rc)); return; }
         for (int i = 0; i < 50 && sceVideoOutIsFlipPending(s.handle) > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(4));
         s.cur ^= 1; s.frame++;
-        std::this_thread::sleep_for(std::chrono::milliseconds(std::max(20, int(100 - (nclock::mono_s() - t0) * 1000))));
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::max(5, int(wait - (nclock::mono_s() - t0) * 1000))));
     }
 }
 #endif

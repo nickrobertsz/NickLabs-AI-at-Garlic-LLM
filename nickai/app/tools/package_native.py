@@ -29,7 +29,7 @@ def run(args):subprocess.run(list(map(str,args)),cwd=stage,env=env,check=True)
 def pkg(*args):run(cmd+list(args))
 sfo='sce_sys/param.sfo';cid='IV0000-NLNA00001_00-NICKLABSNATIVE01'
 pkg('sfo_new',sfo)
-for key,typ,size,value in [('APP_TYPE','Integer',4,'1'),('APP_VER','Utf8',8,'00.17'),('ATTRIBUTE','Integer',4,'0'),('CATEGORY','Utf8',4,'gd'),('CONTENT_ID','Utf8',48,cid),('DOWNLOAD_DATA_SIZE','Integer',4,'0'),('SYSTEM_VER','Integer',4,'0'),('TITLE','Utf8',128,'NickLabs AI on Garlic LLM'),('TITLE_ID','Utf8',12,'NLNA00001'),('VERSION','Utf8',8,'00.02')]:
+for key,typ,size,value in [('APP_TYPE','Integer',4,'1'),('APP_VER','Utf8',8,'00.18'),('ATTRIBUTE','Integer',4,'0'),('CATEGORY','Utf8',4,'gd'),('CONTENT_ID','Utf8',48,cid),('DOWNLOAD_DATA_SIZE','Integer',4,'0'),('SYSTEM_VER','Integer',4,'0'),('TITLE','Utf8',128,'NickLabs AI on Garlic LLM'),('TITLE_ID','Utf8',12,'NLNA00001'),('VERSION','Utf8',8,'00.02')]:
  pkg('sfo_setentry',sfo,key,'--type',typ,'--maxsize',str(size),'--value',value)
 files=[p.relative_to(stage).as_posix() for p in sorted(stage.rglob('*')) if p.is_file() and p.suffix!='.gp4']
 run([sdk/'bin/linux/create-gp4','-out','native.gp4','--content-id='+cid,'--files',' '.join(files)])
@@ -37,4 +37,4 @@ pkg('pkg_build','native.gp4',str(out))
 pkg('pkg_validate',str(out/(cid+'.pkg')))
 p=out/(cid+'.pkg');sha=hashlib.sha256(p.read_bytes()).hexdigest()
 print(p,p.stat().st_size,sha)
-(out/'package.json').write_text(json.dumps({'title_id':'NLNA00001','content_id':cid,'version':'00.17','pkg':p.name,'size':p.stat().st_size,'sha256':sha,'eboot_sha256':hashlib.sha256((stage/'eboot.bin').read_bytes()).hexdigest()},indent=2)+'\n')
+(out/'package.json').write_text(json.dumps({'title_id':'NLNA00001','content_id':cid,'version':'00.18','pkg':p.name,'size':p.stat().st_size,'sha256':sha,'eboot_sha256':hashlib.sha256((stage/'eboot.bin').read_bytes()).hexdigest()},indent=2)+'\n')
