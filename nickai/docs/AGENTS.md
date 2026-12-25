@@ -49,6 +49,5 @@ Pin an agent to a console with `qwen3.5-4b-garlic@ps4-1`. Watch it live on the *
 
 A hub reserves one whole replica for each active generation. Each model group has a shared queue with 512 waiting requests by default. Set the queue size and per-agent rate limits with `PUT /cluster/config`. The optional `X-Agent-Priority` header accepts 0, 1 or 2. Older requests gain priority as they wait. HTTP 429 and 503 responses from admission include a retry delay in seconds.
 
-See the [cluster configuration and failover guide](../../docs/c09/O1.md).
 
 Request options such as `keep_alive`, `num_ctx`, `num_predict`, `temperature`, `seed`, `stop` and `think` are honoured by the console app. The response header `X-Native-Ignored-Options` lists unsupported sampling options.

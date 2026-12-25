@@ -21,4 +21,3 @@
 Model conversion: tensors are read from the source (HuggingFace safetensors or an Ollama GGUF: K-quants are dequantized, llama.cpp's V-head reordering, RMSNorm +1 and A = -exp(A_log) conventions are undone), quantized to Garlic's q4 with the engine's own quantizer, relaid out as q4i, and described by a `model.idx`
 that is byte-identical to the one Garlic ships for Qwen3.5-4B (the check that the layout is right).
 
-The [cluster guide](../../docs/c09/O1.md) covers replica configuration, scheduling, discovery and the stage entry HTTP contract.

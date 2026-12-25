@@ -37,7 +37,7 @@ Nothing asks you for keys on your own network.
 | I want to... | Read |
 |---|---|
 | use everything (dashboard, models, agents, tools) | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) |
-| connect the OpenAI CLI / Claude CLI / Ollama, create keys, give each agent its own key | [docs/USER-GUIDE.md#connect-your-tools](docs/USER-GUIDE.md#connect-your-tools) |
+| connect the OpenAI CLI / Claude CLI / Ollama, create keys, give each agent its own key | [docs/USER-GUIDE.md#6-connect-your-tools](docs/USER-GUIDE.md#6-connect-your-tools) |
 | run a campaign with several agents per console | [docs/AGENTS.md](docs/AGENTS.md) |
 | know how Windows works (not tested by the author) | [docs/WINDOWS.md](docs/WINDOWS.md) |
 | understand model size limits, the 27B question and splitting a model over consoles | [docs/LARGE-MODELS.md](docs/LARGE-MODELS.md) |
