@@ -175,7 +175,7 @@ Only the console app's own folders are written on a console (`/data/nicklabs-nat
 
 ## 11. Limits you should know
 
-* One model per console, at most ~4.6 GB of weights. Models: Qwen3.5 4B and 9B, and NVIDIA's Dory 2.0 4B ([DORY.md](DORY.md)).
+* One model per console, at most ~4.6 GB of weights. Models: Qwen3.5 4B and 9B, and NVIDIA's Dory 2.0 4B ([DORY.md](DORY.md)). Which one for what: [BENCHMARKS.md](BENCHMARKS.md).
 * Context: 16K tokens with Qwen3.5 as installed, 24K with the 9B after [one setting](#more-context-for-the-9b), up to 262,144 with Dory.
 * Sampling is temperature and seed (other options are accepted and ignored); no embeddings; `pull`/`create` on the Ollama API are not supported (use the hub).
 * A console answers one request at a time.

@@ -33,7 +33,7 @@ It has two parts:
 * **Many agents on one model.** Consoles speak in parallel. One console speaks for one agent at a time, and waiting agents are served round-robin so no agent starves another. An agent stays on its console to keep its conversation warm in that console's cache. See [AGENTS.md](nickai/docs/AGENTS.md).
 * **Your Ollama models, no re-download.** `qwen3.5` models already on your computer are converted to the console format and sent to the console you choose. The hub can also download models from the Ollama registry or HuggingFace.
 * **Load, unload and switch models** from the dashboard, the terminal or the API.
-* **NVIDIA Dory 2.0 4B on one PS4**, with 1 to 4 thinking passes chosen per request: 45.6 tokens/s with one pass, 32.7 with two. Tested with a text of 260,768 tokens. [How it works](nickai/docs/DORY.md).
+* **NVIDIA Dory 2.0 4B on one PS4**, with 1 to 4 thinking passes chosen per request: 45.6 tokens/s with one pass, 32.7 with two. Tested with a text of 260,768 tokens. [How it works](nickai/docs/DORY.md), [how it compares with the 9B](nickai/docs/BENCHMARKS.md).
 * **A picture on the TV** while the app runs: what the model is doing, speed, memory, context, log. Dory wrote its panels on the PS4 ([how that went](nickai/docs/DASHBOARD.md)).
 * **Permanent logs** on your computer (console system log, app journals, crash dumps, hub events). A one-click **support bundle** hides IP and MAC addresses, tokens, account ids and your home folder.
 * **Optional keys.** You can give each tool its own key, or a key that always speaks as one agent. You can also require keys on a shared network.
@@ -73,7 +73,7 @@ The full list, including Qwen3.5, the OpenOrbis toolchain, OpenSSL and the Pytho
 
 * The Linux Docker flow on a clean machine: build, start, network detection, automatic console registration, and chat through the hub.
 * The features up to app 00.06 on **two real PS4 consoles**. What came with 00.17 and 00.18 (Garlic LLM 1.23, Dory, the picture on the TV with Labito and Garlico, 24K for the 9B) on **one** standard PS4.
-* The program inside package 00.18 ran those tests through the app's update slot. The package file itself passed the package tool's checks but has not been installed on a console yet.
+* The program inside package 00.18 ran those tests through the app's update slot. The package was then installed as an update on that PS4 and the app started normally, with the identical program from the update slot. A first installation on a console that never had the app has not been tried with this version.
 * The hub tests (58 tests, also run by CI on every push) and the console app's host tests in this fork layout.
 
 **Not tested yet. Reports are welcome, so please attach the support bundle from Dashboard → Logs:**
