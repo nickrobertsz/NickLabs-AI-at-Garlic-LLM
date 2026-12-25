@@ -36,6 +36,7 @@ struct Art {
         for (int i = 0; i < 4; i++) { for (int k = 0; k < 16; k++) { char s[24]; snprintf(s, sizeof s, "%s-%02d", m[i], k); p.sprite(s, face[i][k]); } p.sprite(std::string(m[i]) + "-blink", blink[i]); }
         std::string t = p.text("thinking.txt"), l; std::vector<std::string> all;
         for (char ch : t + "\n") if (ch == '\n') { if (!l.empty()) all.push_back(l); l.clear(); } else if (ch != '\r') l += ch;
+        std::sort(all.begin(), all.end()); all.erase(std::unique(all.begin(), all.end()), all.end());   // a phrase twice in the file counts once
         phrases.set(all, uint32_t(std::random_device{}()));
     }
 };

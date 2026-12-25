@@ -146,6 +146,23 @@ A console's log server serves **one reader**. Do not run another log tool agains
 **Support bundle**: Logs page → *Download support bundle* (or `nlag logs bundle`). One zip with the logs, the settings, the state and system info. IP addresses, MAC addresses, tokens, account ids and your home folder are replaced by placeholders (`<ip-1>`...).
 Read it before you publish it; send it to support or give it to your AI agent and ask why something failed.
 
+### What the TV shows
+
+![The picture the app draws on the TV](images/ps4-dashboard.jpg)
+
+While the app runs, the console draws its own state: what the model is doing (reading with progress, thinking, writing), for which agent, context, graphics memory, requests, tokens, speed over the last two minutes and the last log lines. While the model thinks, a line from `app/dash/thinking.txt` changes every four seconds; it is only a picture and never reaches the model. The picture above was drawn on a PC with example values.
+It costs under 1 % of the speed (Dory, 2 passes: 32.4 tokens/s with it, 32.6 without). To turn it off, send `{"screen": false}` to `http://CONSOLE:11434/native/config` and restart the app.
+
+### More context for the 9B
+
+Garlic LLM 1.23 has faster GPU programs for the 9B. The app takes them from its data folder:
+
+1. Copy `chat/assets_9b/kernels.bin` of this repository to the console with FTP (port 2121) as `/data/nicklabs-native/kernels_123.bin`. The app accepts only this exact file (SHA-256).
+2. `curl -X POST http://CONSOLE:11434/native/config -H 'Content-Type: application/json' -d '{"kernels_override": "kernels_123.bin", "ctx_blocks": 4}'`
+3. Restart the app and load the 9B. `GET /native/status` then says `"ctx_limit": 24576`.
+
+Measured: 39.7 tokens/s, a text of 20,436 tokens read in 5.0 minutes, and 10 of 10 hidden codes found in texts of 20,436 and 23,824 tokens. 32K does not fit next to the 9B's draft head on this console, so the app settles on 24K. If the file is missing or different, the app logs it and runs as before.
+
 ## 9. Updating, stopping, removing
 
 * Update: `./launch.sh --update` (Windows: `launch.bat -Update`). A git checkout is updated with `git pull` first. The app on the consoles is updated by sending the new package (*Send app package*) and installing it again.
@@ -158,8 +175,9 @@ Only the console app's own folders are written on a console (`/data/nicklabs-nat
 
 ## 11. Limits you should know
 
-* One model per console, at most ~4.6 GB of weights; Qwen3.5 only; context 16K tokens (the engine's limit for these builds).
+* One model per console, at most ~4.6 GB of weights. Models: Qwen3.5 4B and 9B, and NVIDIA's Dory 2.0 4B ([DORY.md](DORY.md)).
+* Context: 16K tokens with Qwen3.5 as installed, 24K with the 9B after [one setting](#more-context-for-the-9b), up to 262,144 with Dory.
 * Sampling is temperature and seed (other options are accepted and ignored); no embeddings; `pull`/`create` on the Ollama API are not supported (use the hub).
 * A console answers one request at a time.
-* Speeds (measured): about 40 tokens/s for the 4B, 35 tokens/s for the 9B.
+* Speeds (measured on one standard PS4, writing): about 40 tokens/s for Qwen3.5-4B; 35 for the 9B, 40 with the setting above; Dory 45.6 / 32.7 / 25.4 / 20.7 with 1 / 2 / 3 / 4 passes.
 * Windows and macOS launchers are untested by the author: see [WINDOWS.md](WINDOWS.md) and please report what you find.

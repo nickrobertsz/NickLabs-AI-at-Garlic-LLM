@@ -72,6 +72,11 @@ inline Result confirm(const std::string& data, const std::string& my_build) {
     j["state"] = "good"; j["attempts"] = 0; j["max_attempts"] = 3;
     return write(data, j) ? Result{} : Result{500, "cannot write slot.json"};
 }
+// a restart that was asked for (other model, release) is not a failed start of a kept build
+inline void asked_restart(const std::string& data, const std::string& my_build) {
+    Json j = read(data);
+    if (!j.is_null() && j["build"] == my_build && j["state"] == "good" && j["attempts"] != 0) { j["attempts"] = 0; write(data, j); }
+}
 inline Result rollback(const std::string& data, const std::string& why) {
     Json j = read(data);
     if (j.is_null()) return {409, "no slot"};

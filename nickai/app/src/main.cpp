@@ -171,7 +171,8 @@ static void load_config(NativeConfig& cfg) {
         std::string t; if (!read_file_small(kDataDir + "/" + name, t)) continue;
         Json j = Json::parse(t, nullptr, false);
         if (!j.is_object()) { boot::line(std::string("config ignored (not JSON): ") + name); continue; }
-        auto e = cfg.apply(j);
+        std::string e = cfg.apply(j);   // a key of a newer version must not throw away the other settings
+        while (e.rfind("unknown key ", 0) == 0 && j.erase(e.substr(12))) { boot::line(std::string("config: ignored in ") + name + ": " + e); e = cfg.apply(j); }
         boot::line(e.empty() ? std::string("config loaded: ") + name : std::string("config rejected: ") + name + ": " + e);
     }
 }
@@ -220,13 +221,14 @@ int main(int, char**) {
         if (trusted.is_discarded() || trusted.is_null()) { boot::line("startup_failed trusted-assets.json missing"); return boot::finish(1); }
         napi::Api* apip = nullptr;
         GarlicDeps deps; deps.cfg = &cfg; deps.trusted = trusted; deps.relaunch = [&](std::string& why) {
+            nslot::asked_restart(kDataDir, NATIVE_BUILD);
             std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); std::string w; relaunch_app(w); boot::line("relaunch failed: " + w); }).detach();
             (void)why; return true;   // the response is sent first; a failed relaunch is reported by the watchdog/journal
         };
         deps.log = [&](const std::string& lvl, const std::string& m) { if (apip) apip->log.add(lvl, m); };
         bool screen_on = false;
 #ifdef __ORBIS__
-        if (cfg.screen) { std::string why; boot::enter("screen"); screen_on = nvideo::open(why); boot::line(screen_on ? "screen ready" : "screen off: " + why); if (screen_on) cfg.margin_mb = std::max(64, cfg.margin_mb - nvideo::MIB); }
+        if (cfg.screen) { std::string why; boot::enter("screen"); screen_on = nvideo::open(why); boot::line(screen_on ? "screen ready" : "screen off: " + why); if (screen_on) cfg.screen_mb = nvideo::MIB; }
 #endif
         auto backend = make_garlic_backend(deps);
         napi::Api api(*backend, cfg, kDataDir + "/config.local.json"); apip = &api;

@@ -25,14 +25,34 @@ static std::vector<std::pair<std::string, Dash>> scenes() {
 }
 static bool any(const std::vector<std::string>& v, const std::string& s) { for (auto& x : v) if (x.find(s) != std::string::npos) return true; return false; }
 static std::string join(const std::vector<std::string>& v) { std::string r; for (auto& x : v) r += (r.empty() ? "" : " | ") + x; return r; }
-static Art art; static Canvas canvas(1920, 1080);
+static Art art; static Canvas canvas(1920, 1080); static std::vector<Canvas::Mark> marks; static std::vector<std::array<float, 4>> lines;
 // draws one panel on a clean picture; everything outside its box must stay as it was
 static std::vector<std::string> panel(const char* scene, int x, int y, int w, int h, const std::function<void()>& f, int min_px = 2000) {
-    std::vector<std::string> said; std::fill(canvas.px.begin(), canvas.px.end(), 0xFF010203u); canvas.said = &said; f(); canvas.said = nullptr; int in = 0, out = 0, ox = 0, oy = 0;
+    std::vector<std::string> said; std::fill(canvas.px.begin(), canvas.px.end(), 0xFF010203u); marks.clear(); lines.clear(); canvas.said = &said; canvas.marks = &marks; canvas.lines = &lines; f(); canvas.said = nullptr; canvas.marks = nullptr; canvas.lines = nullptr; int in = 0, out = 0, ox = 0, oy = 0;
     for (int j = 0; j < 1080; j++) for (int i = 0; i < 1920; i++) if (canvas.px[size_t(j) * 1920 + i] != 0xFF010203u) { if (i >= x && i < x + w && j >= y && j < y + h) in++; else { if (!out++) { ox = i; oy = j; } } }
     if (out) FAIL("scene %s: %d pixels drawn outside the box x=%d y=%d w=%d h=%d, the first at (%d, %d)", scene, out, x, y, w, h, ox, oy);
     if (in < min_px) FAIL("scene %s: almost nothing was drawn (%d pixels)", scene, in);
+    for (size_t i = 0; i < marks.size(); i++) { auto& a = marks[i]; if (a.s.empty()) continue;
+        if (a.y + a.size > y + h) FAIL("scene %s: the text \"%s\" (size %d at y=%d) goes below the box, which ends at y=%d", scene, a.s.substr(0, 40).c_str(), a.size, a.y, y + h);
+        for (size_t k = i + 1; k < marks.size(); k++) { auto& b = marks[k]; if (!b.s.empty() && a.x < b.x + b.w && b.x < a.x + a.w && a.y + a.size * .15 < b.y + b.size * .85 && b.y + b.size * .15 < a.y + a.size * .85)
+            FAIL("scene %s: the text \"%s\" (x=%d to %d, y=%d, size %d) and the text \"%s\" (x=%d to %d, y=%d, size %d) are drawn over each other", scene, a.s.substr(0, 40).c_str(), a.x, a.x + a.w, a.y, a.size, b.s.substr(0, 40).c_str(), b.x, b.x + b.w, b.y, b.size); } }
     return said;
+}
+// the curve of the speed panel: where its points are for known values
+static void curve() {
+    const int L = 64, R = 686, T = 766, B = 1012; Dash d;
+    auto draw = [&](const char* what, std::vector<float> v) { d.speeds = std::move(v); panel(what, 40, 694, 670, 346, [&] { draw_speed(canvas, d, 40, 694, 670, 346); }); std::vector<std::pair<float, float>> p; for (auto& l : lines) { p.push_back({l[0], l[1]}); p.push_back({l[2], l[3]}); } std::sort(p.begin(), p.end()); return p; };
+    auto at = [&](const char* what, std::pair<float, float> p, float x, float y) { if (std::fabs(p.first - x) > 4 || std::fabs(p.second - y) > 4) FAIL("%s is drawn at (%.0f, %.0f), it must be at (%.0f, %.0f)", what, p.first, p.second, x, y); };
+    std::vector<float> up; for (int i = 0; i < 120; i++) up.push_back(i * .5f);
+    auto p = draw("rising", up); if (p.size() < 200) { FAIL("d.speeds has 120 values: only %zu lines of the curve were drawn", p.size() / 2); return; }
+    at("d.speeds rises from 0 to 59.5: the oldest value (d.speeds.front(), 0)", p.front(), L, B); at("d.speeds rises from 0 to 59.5: the newest value (d.speeds.back(), 59.5, the highest)", p.back(), R, T); at("d.speeds rises from 0 to 59.5: the value in the middle (29.75)", p[p.size() / 2], L + (R - L) / 2.f, (T + B) / 2.f);
+    p = draw("few values", std::vector<float>(30, 5.f)); if (p.size() < 50) FAIL("d.speeds has 30 values: only %zu lines were drawn", p.size() / 2); else { at("30 values of 5.0 (the scale is at least 10): the oldest", p.front(), L + (R - L) * 90 / 119.f, (T + B) / 2.f); at("30 values of 5.0 (the scale is at least 10): the newest", p.back(), R, (T + B) / 2.f); }
+    for (int n = 0; n < 2; n++) { p = draw(n ? "one value" : "no values", std::vector<float>(n, 20.f)); if (!p.empty()) FAIL("d.speeds has %d values: no curve must be drawn", n); int k = 0; for (int y : {T, (T + B) / 2, B}) { bool hit = false; for (int o = -2; o <= 2; o++) hit |= canvas.px[size_t(y + o) * 1920 + 300] != canvas.px[size_t(y + 12 > B ? y - 12 : y + 12) * 1920 + 300]; k += hit; } if (k != 3) FAIL("d.speeds has %d values: only %d of the three thin horizontal lines are there (they are always drawn)", n, k); }
+}
+static void order() {
+    Dash d; for (int i = 1; i <= 12; i++) d.log.push_back("line number " + std::to_string(i)); panel("log of 12 lines", 730, 694, 670, 346, [&] { draw_log(canvas, d, 730, 694, 670, 346); }); std::vector<Canvas::Mark> m; for (auto& a : marks) if (a.s.find("line number") == 0) m.push_back(a);
+    std::stable_sort(m.begin(), m.end(), [](auto& a, auto& b) { return a.y < b.y; }); std::string got, want; for (auto& a : m) got += a.s.substr(12) + " "; for (int i = 5; i <= 12; i++) want += std::to_string(i) + " ";
+    if (got != want) FAIL("a log with the lines 1 to 12 (12 is the newest, d.log.back()) shows from top to bottom: %s- it must show: %s", got.c_str(), want.c_str());
 }
 #define NEED(s) do { if (!any(t, s)) FAIL("scene %s: the text \"%s\" is missing. Drawn: %s", n.c_str(), std::string(s).c_str(), join(t).substr(0, 300).c_str()); } while (0)
 #define NOT(s) do { if (any(t, s)) FAIL("scene %s: the text \"%s\" must not appear. Drawn: %s", n.c_str(), std::string(s).c_str(), join(t).substr(0, 300).c_str()); } while (0)
@@ -48,12 +68,14 @@ static void check(const std::string& p) {
             Phrases f; f.set(all, 77 + run); eq("current() while not thinking", f.current(1, false), ""); std::vector<std::string> seen; double since = 0;
             for (double t = 10; t < 10 + 40 * 5 * 3; t += .1) { std::string s = f.current(t, true); if (s.empty()) { FAIL("current() returned an empty text while thinking"); return; }
                 if (seen.empty() || seen.back() != s) { if (seen.size() > 1 && (t - since < 2.8 || t - since > 5.3)) { FAIL("a phrase stayed %.1f s, wanted 3 to 5", t - since); return; } seen.push_back(s); since = t; } else if (t - since > 5.3) { FAIL("the same phrase stayed longer than 5 s (or came twice in a row)"); return; } }
-            for (size_t r = 0; r + 40 <= seen.size(); r += 40) { std::set<std::string> u(seen.begin() + r, seen.begin() + r + 40); if (u.size() != 40) FAIL("in round %zu only %zu different phrases were shown before one repeated, wanted all 40", r / 40, u.size()); }
+            for (size_t r = 0; r + 40 <= seen.size(); r += 40) { std::set<std::string> u(seen.begin() + r, seen.begin() + r + 40); if (u.size() != 40) FAIL("in round %zu only %zu different phrases were shown before one repeated, wanted all 40%s", r / 40, u.size(), u.size() == 39 ? ". One phrase of the shuffled list is always skipped: look at which one is returned by the very first call with thinking == true, it must be the one at position 0" : ""); }
             bool same = seen.size() >= 40; for (int i = 0; same && i < 40; i++) same = seen[i] == all[i]; if (same) FAIL("the phrases come in the order of the list: they are not shuffled"); if (seen.size() > 2) first[run] = seen[0] + seen[1] + seen[2];
             eq("current() after thinking ended", f.current(900, false), "");
         }
         if (first[0] == first[1]) FAIL("two different seeds give the same order"); Phrases e; e.set({}, 1); eq("current() with an empty list", e.current(5, true), ""); Phrases o; o.set({"only"}, 1); eq("current() with one phrase", o.current(5, true), "only"); eq("current() with one phrase, later", o.current(50, true), "only");
     }
+    if (p == "speed") curve();
+    if (p == "log") order();
     for (auto& [n, d] : scenes()) {
         const char* c = n.c_str(); (void)c;
         if (p == "header") { auto t = panel(c, 40, 28, 1840, 84, [&] { draw_header(canvas, d, 40, 28, 1840, 84); }); NEED("NickLabs AI"); NEED(d.address); NEED(d.build); NEED(duration(d.now)); if (d.model.empty()) NEED("No model loaded"); else NEED(d.model); if (d.soc_c) NEED("64"); else NOT("0 °C"); }

@@ -201,7 +201,7 @@ public:
             // Full SHA of the 4.6 GB weights only when never verified (or forced): minutes on a console.
             bundle = validate_bundle(*mi);
             boot::enter("engine_load");
-            worker_bundle_root = bundle->root.c_str(); eng_margin_mb = cfg.margin_mb; eng_kv_flex = cfg.kv_flex_mb;
+            worker_bundle_root = bundle->root.c_str(); eng_margin_mb = cfg.screen_mb ? std::max(64, cfg.margin_mb - cfg.screen_mb) : cfg.margin_mb; eng_kv_flex = cfg.kv_flex_mb;
             spec_ = startup.role != "stage" && bundle->mtp && cfg.mtp;   // C08b: config can turn MTP off
             // Reserve room for the 9B head and its KV cache before choosing context and snapshots.
             eng_tail_mb = spec_ ? 256 : 0;

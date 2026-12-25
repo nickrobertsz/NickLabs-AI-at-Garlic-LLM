@@ -4,6 +4,7 @@ set -euo pipefail
 A="$(cd "$(dirname "$0")/.." && pwd)"; R="$(dirname "$A")"
 W="${NLAG_BUILD_ROOT:-$W}"; export NLAG_BUILD_ROOT="$W"; C8="${NLAG_C08_BUILD:-$(dirname "$W")/campaigns/08/build}"   # the worker folder (json.hpp, OpenSSL, 9B bundle) and the old long-context kernels
 cd "$A"
+pt() { if [ -f "$1" ]; then python3 -W ignore "$1"; else echo "(not in this copy: skipped)"; fi; }   # a few tests need the author's own tools
 INC=(-Isrc "-I$W/vendor")
 echo "== build host server (ASan+UBSan / TSan)"
 clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra "${INC[@]}" src/host_main.cpp -o /tmp/native-host -pthread
@@ -28,17 +29,17 @@ clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarati
 if [ -d "$W/build/bundle-9b" ]; then timeout 400 python3 -W ignore tests/test_app.py 2>&1 | grep -E "^(Ran|OK|FAILED)"; else echo "(bundle absent: skipped)"; fi
 echo "== API e2e (ASan/UBSan)";  python3 -I tests/e2e_api.py /tmp/native-host
 echo "== API e2e (TSan)";        python3 -I tests/e2e_api.py /tmp/native-host-tsan
-echo "== tools (smoke.py vs real server, diagnose_boot.py)"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_tools.py 2>&1 | tail -3
-echo "== real clients (ollama CLI, Claude Code CLI)"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_clients.py 2>&1 | tail -3
-echo "== official SDKs (openai, anthropic)"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_sdk.py 2>&1 | tail -3
-echo "== soak (8 workers, chaos aborts; ASan/UBSan then TSan)"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_soak.py 2>&1 | tail -3; NATIVE_HOST_BIN=/tmp/native-host-tsan SOAK_SECONDS=10 python3 -W ignore tests/test_soak.py 2>&1 | tail -3
-echo "== hostile-JSON fuzzing + regressions (ASan/UBSan)"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_fuzz.py 2>&1 | tail -3
-echo "== trust-boundary CIDR code vs Python ipaddress oracle"; rm -f /tmp/cidr_driver; python3 -W ignore tests/test_cidr.py 2>&1 | tail -3
-echo "== tool-call parser/folding vs the gateway Python reference (differential)"; rm -f /tmp/tools_driver; python3 -W ignore tests/test_tools_diff.py 2>&1 | tail -3
-echo "== continuous log capture (fake KLOG/FTP/API servers)"; python3 -W ignore tests/test_capture.py 2>&1 | tail -3
-echo "== model staging tool (resume, models.json merge, containment)"; python3 -W ignore tests/test_stage_model.py 2>&1 | tail -3
-echo "== operator install page matches code/package"; python3 -W ignore tests/test_install_doc.py 2>&1 | tail -3
-echo "== runbook matches code (config keys/defaults, verdicts)"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_docs.py 2>&1 | tail -3
+echo "== tools (smoke.py vs real server, diagnose_boot.py)"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_tools.py 2>&1 | tail -3
+echo "== real clients (ollama CLI, Claude Code CLI)"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_clients.py 2>&1 | tail -3
+echo "== official SDKs (openai, anthropic)"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_sdk.py 2>&1 | tail -3
+echo "== soak (8 workers, chaos aborts; ASan/UBSan then TSan)"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_soak.py 2>&1 | tail -3; NATIVE_HOST_BIN=/tmp/native-host-tsan SOAK_SECONDS=10 pt tests/test_soak.py 2>&1 | tail -3
+echo "== hostile-JSON fuzzing + regressions (ASan/UBSan)"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_fuzz.py 2>&1 | tail -3
+echo "== trust-boundary CIDR code vs Python ipaddress oracle"; rm -f /tmp/cidr_driver; pt tests/test_cidr.py 2>&1 | tail -3
+echo "== tool-call parser/folding vs the gateway Python reference (differential)"; rm -f /tmp/tools_driver; pt tests/test_tools_diff.py 2>&1 | tail -3
+echo "== continuous log capture (fake KLOG/FTP/API servers)"; pt tests/test_capture.py 2>&1 | tail -3
+echo "== model staging tool (resume, models.json merge, containment)"; pt tests/test_stage_model.py 2>&1 | tail -3
+echo "== operator install page matches code/package"; pt tests/test_install_doc.py 2>&1 | tail -3
+echo "== runbook matches code (config keys/defaults, verdicts)"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_docs.py 2>&1 | tail -3
 echo "== garlic backend harness (real bundle + engine overlay vs SDK fault stubs)"
 python3 tools/prepare_engine.py >/dev/null; python3 "$R/tools/c08/c08_overlay.py" "$A/build/engine" >/dev/null
 ST="$W/tests/sdk_stubs"; mkdir -p /tmp/gh_scratch
@@ -46,9 +47,9 @@ clang++ -std=c++17 -O1 -g -Wall -Wno-deprecated-declarations "${INC[@]}" -I"$ST"
 for f in engine tokenizer; do clang -std=gnu11 -O1 -g -funwind-tables -Wno-everything -I"$ST" -Ibuild/engine -c build/engine/$f.c -o /tmp/$f.o; done
 clang++ -std=c++17 -O1 -g -Wno-deprecated-declarations -funwind-tables "${INC[@]}" -I"$ST" -Ibuild/engine tests/garlic_host.cpp /tmp/gb.o /tmp/engine.o /tmp/tokenizer.o -lcrypto -lm -pthread -o /tmp/garlic_host
 if [ -d "$W/build/bundle-9b" ]; then /tmp/garlic_host "$W/build/bundle-9b" "$W/trusted-assets.json" /tmp/gh_scratch 2>&1 | grep -E "^(discover|load|tampered|PASS)"; else echo "(bundle not present: skipped)"; fi
-echo "== tools again with real harness output"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore tests/test_tools.py 2>&1 | tail -3
+echo "== tools again with real harness output"; NATIVE_HOST_BIN=/tmp/native-host pt tests/test_tools.py 2>&1 | tail -3
 echo "== gateway integration + whole repo suite"
-cd "$R"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore -m unittest discover -s tests 2>&1 | grep -E "^(Ran|OK|FAILED)"
-echo "== agents: round-robin admission, one speaker per console"; NATIVE_HOST_BIN=/tmp/native-host python3 -W ignore "$A/tests/test_agents.py" 2>&1 | tail -3
+cd "$R"; NATIVE_HOST_BIN=/tmp/native-host "${HUB_PYTHON:-python3}" -W ignore -m unittest discover -s "$([ -d hub/tests ] && echo hub/tests || echo tests)" 2>&1 | grep -E "^(Ran|OK|FAILED)"
+echo "== agents: round-robin admission, one speaker per console"; NATIVE_HOST_BIN=/tmp/native-host pt "$A/tests/test_agents.py" 2>&1 | tail -3
 echo "== trial slots and the deploy tool"; bash "$A/tools/test_slot.sh" 2>&1 | grep -E "^(Ran|OK|FAILED)"
 echo "ALL HOST CHECKS PASSED"

@@ -18,7 +18,8 @@ _t=_j.loads((a/'trusted-assets-9b.json').read_text()) if (a/'trusted-assets-9b.j
 shutil.copy2(GARLIC/'LICENSE',stage/'LICENSE-Garlic.txt')
 shutil.copy2(w/'build/openssl-3.5.4/LICENSE.txt',stage/'LICENSE-OpenSSL.txt')
 shutil.copy2(w/'vendor/json.hpp',stage/'json-source-and-MIT-license.hpp')
-shutil.copy2(GARLIC/'chat/sce_sys/icon0.png',stage/'sce_sys/icon0.png')
+shutil.copy2(a/'art/icon0.png',stage/'sce_sys/icon0.png');shutil.copy2(a/'art/pic1.png',stage/'sce_sys/pic1.png')
+shutil.copy2(a/'dash/INTER-LICENSE.txt',stage/'LICENSE-Inter.txt')
 sample=sdk/'samples/hello_world'
 shutil.copy2(sample/'sce_sys/about/right.sprx',stage/'sce_sys/about/right.sprx')
 for p in (sample/'sce_module').glob('*.prx'):shutil.copy2(p,stage/'sce_module'/p.name)
@@ -28,7 +29,7 @@ def run(args):subprocess.run(list(map(str,args)),cwd=stage,env=env,check=True)
 def pkg(*args):run(cmd+list(args))
 sfo='sce_sys/param.sfo';cid='IV0000-NLNA00001_00-NICKLABSNATIVE01'
 pkg('sfo_new',sfo)
-for key,typ,size,value in [('APP_TYPE','Integer',4,'1'),('APP_VER','Utf8',8,'00.16'),('ATTRIBUTE','Integer',4,'0'),('CATEGORY','Utf8',4,'gd'),('CONTENT_ID','Utf8',48,cid),('DOWNLOAD_DATA_SIZE','Integer',4,'0'),('SYSTEM_VER','Integer',4,'0'),('TITLE','Utf8',128,'NickLabs AI on Garlic LLM'),('TITLE_ID','Utf8',12,'NLNA00001'),('VERSION','Utf8',8,'00.02')]:
+for key,typ,size,value in [('APP_TYPE','Integer',4,'1'),('APP_VER','Utf8',8,'00.17'),('ATTRIBUTE','Integer',4,'0'),('CATEGORY','Utf8',4,'gd'),('CONTENT_ID','Utf8',48,cid),('DOWNLOAD_DATA_SIZE','Integer',4,'0'),('SYSTEM_VER','Integer',4,'0'),('TITLE','Utf8',128,'NickLabs AI on Garlic LLM'),('TITLE_ID','Utf8',12,'NLNA00001'),('VERSION','Utf8',8,'00.02')]:
  pkg('sfo_setentry',sfo,key,'--type',typ,'--maxsize',str(size),'--value',value)
 files=[p.relative_to(stage).as_posix() for p in sorted(stage.rglob('*')) if p.is_file() and p.suffix!='.gp4']
 run([sdk/'bin/linux/create-gp4','-out','native.gp4','--content-id='+cid,'--files',' '.join(files)])
@@ -36,4 +37,4 @@ pkg('pkg_build','native.gp4',str(out))
 pkg('pkg_validate',str(out/(cid+'.pkg')))
 p=out/(cid+'.pkg');sha=hashlib.sha256(p.read_bytes()).hexdigest()
 print(p,p.stat().st_size,sha)
-(out/'package.json').write_text(json.dumps({'title_id':'NLNA00001','content_id':cid,'version':'00.16','pkg':p.name,'size':p.stat().st_size,'sha256':sha,'eboot_sha256':hashlib.sha256((stage/'eboot.bin').read_bytes()).hexdigest()},indent=2)+'\n')
+(out/'package.json').write_text(json.dumps({'title_id':'NLNA00001','content_id':cid,'version':'00.17','pkg':p.name,'size':p.stat().st_size,'sha256':sha,'eboot_sha256':hashlib.sha256((stage/'eboot.bin').read_bytes()).hexdigest()},indent=2)+'\n')

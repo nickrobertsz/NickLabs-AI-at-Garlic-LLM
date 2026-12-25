@@ -28,6 +28,7 @@ struct NativeConfig {
     int queue_wait_s = 600;                                // how long a request waits for the GPU before 503
     std::vector<std::string> model_dirs = {"/data/nicklabs-native/models", "/data/nicklabs-worker/9b"};
     bool verify_full_hash = false;                         // SHA-256 the weights on every load (slow: minutes on a PS4)
+    int screen_mb = 0;                                     // memory the TV picture already took; not a setting, never saved
     int margin_mb = 128;                                   // direct memory left to the system by engine_init
     int ctx_blocks = 2;                                    // C08: TurboQuant KV blocks of 8192 positions (> 2 needs a pinned N-block kernels file)
     std::string kernels_override;                          // C08: pinned kernels file in data_dir (e.g. kernels_nb3.bin); "" = kernels.bin
@@ -140,7 +141,7 @@ struct NativeConfig {
     // Persisted form includes the key (file is private to the app data dir).
     Json to_persist() const { Json j = to_json(); j.erase("api_key_set"); j["api_key"] = api_key;
         // the installed package refuses a file with a setting it does not know: newer settings are written only when they are not the default
-        const NativeConfig d; if (default_loops == d.default_loops) j.erase("default_loops"); if (state_copies == d.state_copies) j.erase("state_copies");
+        const NativeConfig d; if (default_loops == d.default_loops) j.erase("default_loops"); if (state_copies == d.state_copies) j.erase("state_copies"); if (screen == d.screen) j.erase("screen");
         return j; }
 };
 inline bool write_all_fd(int fd, const std::string& data) {

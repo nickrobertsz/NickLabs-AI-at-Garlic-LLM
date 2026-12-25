@@ -7,7 +7,7 @@ PKG, GOOD, CRASH, HANG = (os.environ[k] for k in ('SLOT_PKG', 'SLOT_GOOD', 'SLOT
 class Slot(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(); self.port = free_port(); self.p = None
-        json.dump({'port': self.port, 'model_dirs': [], 'autoload': False}, open(self.d + '/config.json', 'w'))
+        json.dump({'port': self.port, 'model_dirs': [], 'autoload': False, 'allow_release_restart': True, 'setting_of_a_newer_version': 1}, open(self.d + '/config.json', 'w'))
         json.dump([], open(self.d + '/trusted.json', 'w')); self.launch()
     def tearDown(self): self.p.kill(); self.p.wait(); shutil.rmtree(self.d)
     def launch(self):
@@ -35,6 +35,19 @@ class Slot(unittest.TestCase):
             self.p.kill(); self.p.wait()
             self.p = subprocess.Popen([PKG], env=e, stderr=subprocess.DEVNULL); self.wait('slot'); wait_until(lambda: self.slot()['attempts'] == 0, 10, 0.1, 'count reset')
         self.assertEqual(self.call({'action': 'rollback'})[0], 202); self.wait('package'); self.assertEqual(self.slot()['state'], 'failed')
+    def test_asked_restarts_never_use_up_a_kept_build(self):
+        self.assertEqual(self.call(self.stage(GOOD, 'trial-good'))[0], 202); self.wait('slot'); self.assertEqual(self.call({'action': 'confirm'})[0], 200)
+        for i in range(5):
+            r = urllib.request.Request(f'http://127.0.0.1:{self.port}/native/unload', data=b'{"release": true}', headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(r, timeout=5) as x: self.assertEqual(x.status, 202)
+            n = self.log().count('running slot trial-1'); wait_until(lambda: self.log().count('running slot trial-1') > n, 20, 0.05, f'restart {i}'); self.wait('slot'); self.assertEqual(self.slot()['state'], 'good')
+    def test_saved_settings_stay_readable_for_the_package(self):
+        def post(b):
+            r = urllib.request.Request(f'http://127.0.0.1:{self.port}/native/config', data=json.dumps(b).encode(), headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(r, timeout=5) as x: return json.load(x)['config']
+        self.assertTrue(post({'margin_mb': 100})['allow_release_restart']); f = json.load(open(self.d + '/config.local.json')); self.assertEqual(f['margin_mb'], 100)
+        for k in ('screen', 'screen_mb', 'default_loops', 'state_copies', 'setting_of_a_newer_version'): self.assertNotIn(k, f)
+        post({'screen': False}); self.assertIs(json.load(open(self.d + '/config.local.json'))['screen'], False)
     def test_corrupt_refused_without_restart(self):
         b = self.stage(GOOD, 'trial-good'); open(f'{self.d}/slots/trial-1/eboot.bin', 'r+b').write(b'XXXX')
         s, r = self.call(b); self.assertEqual(s, 422, r); self.assertIn('hash', r['error']); time.sleep(2); self.assertEqual(self.running(), 'package'); self.assertFalse(os.path.exists(self.d + '/slot.json'))

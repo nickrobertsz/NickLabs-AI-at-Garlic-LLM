@@ -69,6 +69,9 @@ def kvflex(s, h):
              '    uint64_t layout_mark = e->next, arena_size = e->mem_size;', 'arena size')
     s = once(s, '        e->next = layout_mark;',
              '        e->next = layout_mark; e->mem_size = arena_size;', 'kvflex retry')
+    # 32K does not fit beside the MTP head on a console without the second memory block; upstream then goes to 16K.
+    s = once(s, '(e->max_seq = 2 * 8192, 1) : 0;',
+             '(e->max_seq = e->max_seq > 3 * 8192 && (e->tq32 || g_tq_nblk > 2) ? 3 * 8192 : 2 * 8192, 1) : 0;', '24K step')
     alloc = '        uint64_t all = gpu_alloc(e, S + e->kv_split > nblk * S ? S + e->kv_split : nblk * S);'
     s = once(s, alloc, """        uint64_t all = 0;
         if (g_nb > 2 && g_flex_tail) {

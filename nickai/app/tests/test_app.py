@@ -165,6 +165,7 @@ class App(unittest.TestCase):
         for kw, why in (({'extra_manifest': {'mtp_weights': 'qwen3.5-9b-mtp.bin'}}, 'an MTP weights entry on a 4B'), ({'extra_files': ('extra.bin',)}, 'a fifth file')):
             shutil.rmtree(os.path.join(self.dir, 'fourb'), ignore_errors=True); self.four_b(**kw); self.stop(self.procs[-1]); self.start(); wait_until(lambda: self.ps(), 60, 0.2, 'load')
             s, b = self.chat('qwen3.5-4b-garlic'); self.assertEqual((s, b['code']), (422, 'bundle_invalid'), why); self.assertEqual(self.marker(), 0)
+    @unittest.skipUnless(os.path.exists(os.path.join(A, 'tools/swap_test.py')), 'the driver for real consoles is not in the public copy')
     def test_15_hardware_swap_driver_runs_a_to_e_with_real_relaunches(self):
         """tools/swap_test.py (the operator's A-E sequence) against the real app: every 'release' makes the app ask for a relaunch, and a supervisor plays the
         console's LoadExec (old process ends, a new one starts). Proves the driver's logic before it is spent on hardware."""
@@ -185,6 +186,7 @@ class App(unittest.TestCase):
         self.assertGreaterEqual(self.marker(), 3)                                                  # preflight release + B + D
         ups = [x for x in run.steps if 'restart_delta_s' in x]; self.assertEqual(len(ups), 3); self.assertTrue(all(x['restart_delta_s'] > 0.5 for x in ups))     # each release was a NEW process
         md = swap_test.render('fat', run, ok, 'x'); self.assertIn('**Verdict:** PASS', md); self.assertIn('F memory fully returned', md)
+    @unittest.skipUnless(os.path.exists(os.path.join(A, 'tools/swap_test.py')), 'the driver for real consoles is not in the public copy')
     def test_16_swap_driver_reports_failure_honestly(self):
         """If the second model cannot be loaded the driver stops at that step and says NOT PASSED (no fabricated success)."""
         sys.path.insert(0, os.path.join(A, 'tools')); import swap_test

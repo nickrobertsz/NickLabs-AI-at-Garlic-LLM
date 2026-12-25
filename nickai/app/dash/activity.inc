@@ -1,11 +1,82 @@
-inline void draw_activity(Canvas& c, const Dash& d, const std::string& phrase, int x, int y, int w, int h) {
-    const char* n[4] = {"Ready", "Reading", "Thinking", "Writing"}; const uint32_t col[4] = {GREEN, AMBER, BLUE, GREEN}; const int p = std::max(0, std::min(3, d.phase));
-    c.panel(x, y, w, h, 18, PANEL); const int l = x + 32, m = w - 64;
-    if (!d.problem.empty()) { c.text(l, y + 28, "Problem", 64, RED, true); c.text_fit(l, y + 124, d.problem, 32, WHITE, m); return; }
-    if (d.model.empty()) { c.text(l, y + 28, "No model loaded", 64, AMBER, true); return; }
-    c.text(l, y + 28, n[p], 64, col[p], true); if (!p) { c.text(l, y + 124, "Waiting for a request", 32, SOFT); return; }
-    std::string t = duration(d.phase_s); c.text(x + w - 32 - c.width(t, 40), y + 42, t, 40, SOFT);
-    if (p == 1) { double f = d.prompt > 0 ? double(d.read) / d.prompt : 0; c.text(l, y + 124, number(d.read) + " of " + number(d.prompt) + " tokens", 36, WHITE); std::string q = std::to_string(int(f * 100)) + "%"; c.text(x + w - 32 - c.width(q, 36, true), y + 124, q, 36, WHITE, true); c.bar(l, y + 196, m, 28, f, AMBER, TRACK); }
-    else { if (p == 2) c.text_fit(l, y + 122, phrase, 52, WHITE, m, true); c.text(l, y + 210, number(p == 2 ? d.thought : d.written) + " tokens", 36, SOFT); }
-    if (!d.agent.empty()) c.text_fit(l, y + 252, "for " + d.agent, 26, SOFT, m);
+inline void draw_activity(Canvas& c, const Dash& d, const std::string& phrase, int x, int y, int w, int h)
+{
+    c.panel(x, y, w, h, 18, PANEL);
+    const int margin = 24;
+    int left = x + margin;
+    int right = x + w - margin;
+    int top = y + margin;
+
+    if (!d.problem.empty()) {
+        c.text(left, top, "Problem", 64, RED, true);
+        c.text_fit(left, top + 92, d.problem, 32, WHITE, right - left, false);
+        return;
+    }
+
+    if (d.model.empty()) {
+        c.text(left, top, "No model loaded", 64, AMBER, true);
+        return;
+    }
+
+    if (d.phase == 0) {
+        c.text(left, top, "Ready", 64, GREEN, true);
+        c.text(left, top + 92, "Waiting for a request", 32, SOFT, false);
+        return;
+    }
+
+    if (d.phase == 1) {
+        c.text(left, top, "Reading", 64, AMBER, true);
+        std::string line = number(d.read) + " of " + number(d.prompt) + " tokens";
+        int textWidth = c.width(line, 36, false);
+        int maxLineWidth = right - left;
+        if (textWidth > maxLineWidth) {
+            line = line.substr(0, textWidth - maxLineWidth) + "...";
+            textWidth = c.width(line, 36, false);
+        }
+        c.text(left, top + 92, line, 36, SOFT, false);
+        int pct = 0;
+        if (d.prompt > 0) {
+            pct = static_cast<int>(d.read * 100.0 / d.prompt);
+        }
+        std::string pctStr = std::to_string(pct) + "%";
+        int pctWidth = c.width(pctStr, 36, false);
+        int pctX = right - pctWidth;
+        c.text(pctX, top + 92, pctStr, 36, SOFT, false);
+        double part = (d.prompt > 0) ? static_cast<double>(d.read) / d.prompt : 0.0;
+        c.bar(left, top + 156, right - left, 28, part, AMBER, TRACK);
+        if (d.phase_s > 0.0) {
+            int durWidth = c.width(duration(d.phase_s), 40, false);
+            c.text(right - durWidth, top, duration(d.phase_s), 40, SOFT, false);
+        }
+        if (!d.agent.empty()) {
+            c.text(left, y + h - 48, "for " + d.agent, 26, SOFT, false);
+        }
+        return;
+    }
+
+    if (d.phase == 2) {
+        c.text(left, top, "Thinking", 64, BLUE, true);
+        if (d.phase_s > 0.0) {
+            int durWidth = c.width(duration(d.phase_s), 40, false);
+            c.text(right - durWidth, top, duration(d.phase_s), 40, SOFT, false);
+        }
+        c.text_fit(left, top + 92, phrase, 52, WHITE, right - left, true);
+        c.text(left, top + 166, number(d.thought) + " tokens", 32, SOFT, false);
+        if (!d.agent.empty()) {
+            c.text(left, y + h - 48, "for " + d.agent, 26, SOFT, false);
+        }
+        return;
+    }
+
+    if (d.phase == 3) {
+        c.text(left, top, "Writing", 64, GREEN, true);
+        if (d.phase_s > 0.0) {
+            int durWidth = c.width(duration(d.phase_s), 40, false);
+            c.text(right - durWidth, top, duration(d.phase_s), 40, SOFT, false);
+        }
+        c.text(left, top + 92, number(d.written) + " tokens", 32, SOFT, false);
+        if (!d.agent.empty()) {
+            c.text(left, y + h - 48, "for " + d.agent, 26, SOFT, false);
+        }
+        return;
+    }
 }

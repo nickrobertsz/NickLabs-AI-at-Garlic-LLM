@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The canvas of the on-screen dashboard: shapes, text, pictures. No system calls here, so the same code draws a PNG on a PC.
 #pragma once
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -32,6 +33,7 @@ struct Font {   // one weight; glyphs are drawn once per size and kept
 
 struct Canvas {
     int w, h; std::vector<uint32_t> px; Font regular, bold; std::vector<std::string>* said = nullptr;   // tests: the texts drawn
+    struct Mark { int x, y, w, size; std::string s; }; std::vector<Mark>* marks = nullptr; std::vector<std::array<float, 4>>* lines = nullptr;   // tests: where
     Canvas(int W, int H) : w(W), h(H), px(size_t(W) * H, 0xFF000000u) {}
     void blend(int x, int y, uint32_t c, int a) {   // a: 0..255, on top of the colour's own alpha
         if (x < 0 || y < 0 || x >= w || y >= h) return;
@@ -59,6 +61,7 @@ struct Canvas {
     }
     // line of the given thickness
     void line(float x0, float y0, float x1, float y1, float t, uint32_t c) {
+        if (lines) lines->push_back({x0, y0, x1, y1});
         float dx = x1 - x0, dy = y1 - y0, L = dx * dx + dy * dy;
         for (int y = int(std::min(y0, y1) - t) - 1; y <= int(std::max(y0, y1) + t) + 1; y++) for (int x = int(std::min(x0, x1) - t) - 1; x <= int(std::max(x0, x1) + t) + 1; x++) {
             float u = L > 0 ? std::max(0.f, std::min(1.f, ((x - x0) * dx + (y - y0) * dy) / L)) : 0, ex = x - x0 - u * dx, ey = y - y0 - u * dy;
@@ -76,6 +79,7 @@ struct Canvas {
     // text; (x, y) is its top left corner. Returns the width.
     int text(int x, int y, const std::string& s, int size, uint32_t c, bool b = false) {
         if (said) said->push_back(s);
+        if (marks) marks->push_back({x, y, width(s, size, b), size, s});
         Font& f = b ? bold : regular; float at = float(x); int base = y + f.ascent(size);
         for (size_t i = 0; i < s.size();) {
             const auto& g = f.get(next(s, i), size); int gx = int(at + .5f) + g.x, gy = base + g.y;

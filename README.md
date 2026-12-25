@@ -34,11 +34,14 @@ It has two parts:
 * **Your Ollama models, no re-download.** `qwen3.5` models already on your computer are converted to the console format and sent to the console you choose. The hub can also download models from the Ollama registry or HuggingFace.
 * **Load, unload and switch models** from the dashboard, the terminal or the API.
 * **NVIDIA Dory 2.0 4B on one PS4**, with 1 to 4 thinking passes chosen per request: 45.6 tokens/s with one pass, 32.7 with two. Tested with a text of 260,768 tokens. [How it works](nickai/docs/DORY.md).
+* **A picture on the TV** while the app runs: what the model is doing, speed, memory, context, log. Dory wrote its panels on the PS4 ([how that went](nickai/docs/DASHBOARD.md)).
 * **Permanent logs** on your computer (console system log, app journals, crash dumps, hub events). A one-click **support bundle** hides IP and MAC addresses, tokens, account ids and your home folder.
 * **Optional keys.** You can give each tool its own key, or a key that always speaks as one agent. You can also require keys on a shared network.
 * **One launcher.** `./launch.sh` (Linux and macOS) or `launch.bat` (Windows) checks Docker, starts the hub, finds your Ollama models and your consoles, sends the app to them and opens the dashboard.
 
-Measured on real consoles: about **40 tokens/s** with Qwen3.5-4B and **35 tokens/s** with Qwen3.5-9B.
+Measured on real consoles: about **40 tokens/s** with Qwen3.5-4B, and **35 to 40 tokens/s** with Qwen3.5-9B, which reads up to 24K tokens with [one setting](nickai/docs/USER-GUIDE.md#more-context-for-the-9b).
+
+![The picture the app draws on the TV, with example values](nickai/docs/images/ps4-dashboard.jpg)
 
 ## What we implemented
 
@@ -69,8 +72,9 @@ The full list, including Qwen3.5, the OpenOrbis toolchain, OpenSSL and the Pytho
 **Verified by the author:**
 
 * The Linux Docker flow on a clean machine: build, start, network detection, automatic console registration, and chat through the hub.
-* Every feature on **two real PS4 consoles**.
-* The hub tests (26 tests, also run by CI on every push) and the console app's host tests in this fork layout.
+* The features up to app 00.06 on **two real PS4 consoles**. What is new in 00.17 (Garlic LLM 1.23, Dory, the picture on the TV, 24K for the 9B) on **one** standard PS4.
+* The program inside package 00.17 ran those tests through the app's update slot. The package file itself passed the package tool's checks but has not been installed on a console yet.
+* The hub tests (57 tests, also run by CI on every push) and the console app's host tests in this fork layout.
 
 **Not tested yet. Reports are welcome, so please attach the support bundle from Dashboard → Logs:**
 
